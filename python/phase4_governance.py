@@ -10,8 +10,8 @@ bootstrap.ensure_dependencies()
 
 from azure.mgmt.managementgroups import ManagementGroupsMgmtClient
 
-from common.argquery import run_query
-from common.auth import get_credential, resolve_subscription_ids
+from common.auth import get_credential
+from collection_io import collection_phase, QuerySheets, resolve_subscription_ids
 from common.excelio import add_sheet, make_output_path, new_workbook, save
 
 
@@ -98,11 +98,16 @@ def _levels_from_parent_chain(rows: list) -> list:
     ]
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
     output_path = make_output_path("AzureGovernance")
     wb = new_workbook()
+    queries = QuerySheets(credential, subscription_ids, wb, "No data found")
+
+    def run_query(credential, subscription_ids, query):
+        return queries.query(query)
 
     from azure.mgmt.subscription import SubscriptionClient
     tenant_id = next(iter(SubscriptionClient(credential).tenants.list())).tenant_id
@@ -113,8 +118,7 @@ def run(credential=None, subscription_ids=None) -> str:
     print("Collecting data...")
 
     def export(sheet: str, rows):
-        count = add_sheet(wb, sheet, rows, empty_message="No data found")
-        print(f"  [{sheet}] {count} rows")
+        queries.add(sheet, rows)
 
     # ─── Management Group Hierarchy ──────────────────────────────────────
     print("  [1/12] Management Group Hierarchy...")
@@ -305,6 +309,7 @@ resources
 | extend lockLevel = tostring(properties.level)
 | project name, lockLevel, resourceGroup, subscriptionId"""))
 
+    queries.close()
     save(wb, output_path)
     print("\nGovernance export complete!")
     print(f"File: {output_path}\n")

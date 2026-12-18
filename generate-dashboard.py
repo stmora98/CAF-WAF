@@ -381,7 +381,7 @@ def chart_table_block(chart_html: str, table_html: str) -> str:
     table-to-chart conversion so the original data is never actually removed."""
     return f"""<div class="chart-table-block">
         <div class="chart-table-toggle" role="tablist">
-            <button type="button" class="ctt-btn is-active" data-view="chart">{bi('Chart', 'Gr\u00e1fico', 'Gr\u00e1fico')}</button>
+            <button type="button" class="ctt-btn is-active" data-view="chart">{bi('Chart', 'Gráfico', 'Gráfico')}</button>
             <button type="button" class="ctt-btn" data-view="table">{bi('Table', 'Tabla', 'Tabela')}</button>
         </div>
         <div class="ctt-panel ctt-chart">{chart_html}</div>
@@ -454,7 +454,7 @@ class ExcelReader:
         phase_dir = Path(base_dir) / folder
         candidates = list(phase_dir.glob(f"{prefix}*.xlsx"))
         if not candidates:
-            print(f"  ! {prefix}: no workbook found in {phase_dir}")
+            print(f"⚠️  {prefix}: no workbook found in {phase_dir}")
             return None
         return str(max(candidates, key=lambda path: path.stat().st_mtime))
     
@@ -471,7 +471,7 @@ class ExcelReader:
             if legacy is not None:
                 print(f"  ! Read legacy Excel workbook with .xlsx extension: {path}")
                 return legacy
-            print(f"  ! Skipping invalid workbook {path}: {exc}")
+            print(f"⚠️  Skipping unreadable workbook {path}: {exc} (dashboard sections fed by it will be empty)")
             return {}
         result = {}
         
@@ -1879,7 +1879,11 @@ class DashboardGenerator:
         content = self._VENDOR_JS_CACHE.get(filename)
         if content is None:
             js_path = Path(__file__).parent / "assets" / "vendor" / filename
-            content = js_path.read_text(encoding="utf-8") if js_path.exists() else ""
+            if js_path.exists():
+                content = js_path.read_text(encoding="utf-8")
+            else:
+                print(f"⚠️  Vendored library missing ({js_path}); charts will not render.")
+                content = ""
             self._VENDOR_JS_CACHE[filename] = content
         return content
 
@@ -1967,7 +1971,7 @@ class DashboardGenerator:
                 entry["passed"] += passed
                 entry["total"] += passed + failed + skipped + unsupported
             if not totals:
-                return f'<p class="empty-state">{bi("No regulatory compliance standards found.", "No se encontraron est\u00e1ndares de cumplimiento normativo.", "Nenhum padr\u00e3o de conformidade regulat\u00f3ria encontrado.")}</p>'
+                return f'<p class="empty-state">{bi("No regulatory compliance standards found.", "No se encontraron estándares de cumplimiento normativo.", "Nenhum padrão de conformidade regulatória encontrado.")}</p>'
             items = sorted(totals.items(), key=lambda kv: (kv[1]["passed"] / kv[1]["total"]) if kv[1]["total"] else 0)
             rows_html = ""
             for name, entry in items:
@@ -2296,8 +2300,8 @@ class DashboardGenerator:
         <div class="section">
             <div class="section-title security-title">{bi('Credential and identity hygiene', 'Higiene de credenciales e identidad', 'Higiene de credenciais e identidade')}{it('Expiring app registration secrets/certificates and guest (B2B) accounts, sourced from Microsoft Graph.', 'Secretos/certificados de registros de aplicaciones por expirar y cuentas invitadas (B2B), obtenidos de Microsoft Graph.', 'Segredos/certificados de registros de aplicativos a expirar e contas convidadas (B2B), obtidos do Microsoft Graph.')}</div>
             <div class="security-two-column">
-                <div class="security-panel"><h3>{bi('Key Vault secret/certificate expiration', 'Expiraci\u00f3n de secretos/certificados de Key Vault', 'Expiração de segredos/certificados do Key Vault')}</h3>{keyvault_expirations_table}</div>
-                <div class="security-panel"><h3>{bi('App registration credential expiration', 'Expiraci\u00f3n de credenciales de registros de aplicaciones', 'Expiração de credenciais de registro de aplicativos')}</h3>{app_credential_table}</div>
+                <div class="security-panel"><h3>{bi('Key Vault secret/certificate expiration', 'Expiración de secretos/certificados de Key Vault', 'Expiração de segredos/certificados do Key Vault')}</h3>{keyvault_expirations_table}</div>
+                <div class="security-panel"><h3>{bi('App registration credential expiration', 'Expiración de credenciales de registros de aplicaciones', 'Expiração de credenciais de registro de aplicativos')}</h3>{app_credential_table}</div>
             </div>
             <div class="security-panel">
                 <h3>{bi('Guest (B2B) users', 'Usuarios invitados (B2B)', 'Usuários convidados (B2B)')}</h3>
@@ -2441,7 +2445,7 @@ class DashboardGenerator:
     def _render_azure_resource_recommendations(self) -> str:
         recommendations = self._recommend_azure_resources()
         if not recommendations:
-            return f'<p class="empty-state">{bi("No additional Azure resources are indicated by the current findings.", "Los hallazgos actuales no indican recursos adicionales de Azure.", "Os achados atuais n\u00e3o indicam recursos adicionais do Azure.")}</p>'
+            return f'<p class="empty-state">{bi("No additional Azure resources are indicated by the current findings.", "Los hallazgos actuales no indican recursos adicionales de Azure.", "Os achados atuais não indicam recursos adicionais do Azure.")}</p>'
 
         priority_es = {"high": "Alta", "medium": "Media", "low": "Baja"}
         priority_pt = {"high": "Alta", "medium": "Média", "low": "Baixa"}
@@ -2925,7 +2929,7 @@ class DashboardGenerator:
                         for r in real
                     )
                     if more_c:
-                        res_lines += f'<li class="resource-more">+ {more_c["data"]["count"]} {bi("more", "m\u00e1s", "mais")}</li>'
+                        res_lines += f'<li class="resource-more">+ {more_c["data"]["count"]} {bi("more", "más", "mais")}</li>'
                     body = (
                         f'<ul class="rgx-resource-list">{res_lines}</ul>' if res_lines
                         else f'<p class="empty-state">{bi("No resources found.", "No se encontraron recursos.", "Nenhum recurso encontrado.")}</p>'
@@ -2985,19 +2989,19 @@ class DashboardGenerator:
                         f"<tr><td>{escape(str(p.get('displayName', '')))}</td><td>{escape(str(p.get('enforcement', '')))}</td><td>{escape(str(p.get('identity_', '')))}</td></tr>"
                         for p in mg_policies[:10]
                     )
-                    policy_table = f"""<table class="mini-table"><thead><tr><th>{bi('Policy', 'Pol\u00edtica', 'Pol\u00edtica')}</th><th>{bi('Enforcement', 'Aplicaci\u00f3n', 'Aplica\u00e7\u00e3o')}</th><th>{bi('Identity', 'Identidad', 'Identidade')}</th></tr></thead><tbody>{policy_rows}</tbody></table>"""
+                    policy_table = f"""<table class="mini-table"><thead><tr><th>{bi('Policy', 'Política', 'Política')}</th><th>{bi('Enforcement', 'Aplicación', 'Aplicação')}</th><th>{bi('Identity', 'Identidad', 'Identidade')}</th></tr></thead><tbody>{policy_rows}</tbody></table>"""
                 else:
-                    policy_table = f'<p class="empty-state">{bi("No policy assignments at this scope.", "Sin asignaciones de pol\u00edticas en este alcance.", "Sem atribui\u00e7\u00f5es de pol\u00edtica neste escopo.")}</p>'
+                    policy_table = f'<p class="empty-state">{bi("No policy assignments at this scope.", "Sin asignaciones de políticas en este alcance.", "Sem atribuições de política neste escopo.")}</p>'
                 scope_items.append(f"""<details class="scope-detail" id="mg-scope-{escape(mg_id)}">
                     <summary>{indent} <strong>{escape(str(mg.get('DisplayName', mg_id)))}</strong> <span class="scope-id">({escape(mg_id)})</span>
                         <span class="mg-badge mg-badge-policy">{len(mg_policies)} {bi('policies', 'pol.', 'pol.')}</span>
-                        <span class="mg-badge mg-badge-rbac">{len(mg_roles)} {bi('roles', 'roles', 'fun\u00e7\u00f5es')}</span>
+                        <span class="mg-badge mg-badge-rbac">{len(mg_roles)} {bi('roles', 'roles', 'funções')}</span>
                         <span class="mg-badge mg-badge-subs">{mg.get('Subscriptions', 0)} {bi('subs', 'subs', 'assin.')}</span>
                     </summary>
                     <p><strong>{bi('Path', 'Ruta', 'Caminho')}:</strong> {escape(str(mg.get('Path', '')))}</p>
                     {policy_table}
                 </details>""")
-        scope_insights_html = "".join(scope_items) if scope_items else f'<p class="empty-state">{bi("Scope insights require the Management Group hierarchy (Level/Path fields).", "Los detalles de alcance requieren la jerarqu\u00eda de Grupos de Administraci\u00f3n (campos Level/Path).", "Os detalhes de escopo exigem a hierarquia de Grupos de Gerenciamento (campos Level/Path).")}</p>'
+        scope_insights_html = "".join(scope_items) if scope_items else f'<p class="empty-state">{bi("Scope insights require the Management Group hierarchy (Level/Path fields).", "Los detalles de alcance requieren la jerarquía de Grupos de Administración (campos Level/Path).", "Os detalhes de escopo exigem a hierarquia de Grupos de Gerenciamento (campos Level/Path).")}</p>'
 
         policy_assignments_table = render_table(policy_assignments, [
             ("displayName", "Name", "Nombre", False),
@@ -3067,14 +3071,14 @@ class DashboardGenerator:
         <div class="security-summary-band">
             <div>
                 <div class="security-eyebrow">GOVERNANCE VISUALIZER</div>
-                <h2>{bi('Management hierarchy, policy, and RBAC', 'Jerarqu\u00eda de administraci\u00f3n, pol\u00edticas y RBAC', 'Hierarquia de gerenciamento, pol\u00edtica e RBAC')}</h2>
-                <p>{bi('Management group tree, policy/RBAC assignments, and per-scope insights in one native view.', 'Árbol de grupos de administraci\u00f3n, asignaciones de pol\u00edticas/RBAC y detalles por alcance en una vista nativa.', 'Árvore de grupos de gerenciamento, atribui\u00e7\u00f5es de pol\u00edtica/RBAC e detalhes por escopo em uma \u00fanica visualiza\u00e7\u00e3o nativa.')}</p>
+                <h2>{bi('Management hierarchy, policy, and RBAC', 'Jerarquía de administración, políticas y RBAC', 'Hierarquia de gerenciamento, política e RBAC')}</h2>
+                <p>{bi('Management group tree, policy/RBAC assignments, and per-scope insights in one native view.', 'Árbol de grupos de administración, asignaciones de políticas/RBAC y detalles por alcance en una vista nativa.', 'Árvore de grupos de gerenciamento, atribuições de política/RBAC e detalhes por escopo em uma única visualização nativa.')}</p>
             </div>
         </div>
         <div class="security-stats">{stat_html}</div>
 
         <div class="section">
-            <div class="section-title security-title">{bi('Hierarchy map', 'Mapa de jerarqu\u00eda', 'Mapa de hierarquia')}{it('Interactive org-chart of Management Groups and Subscriptions (expand a subscription to see its Resource Groups/resources), built from the Governance export.', 'Organigrama interactivo de Grupos de Administraci\u00f3n y Suscripciones (expande una suscripci\u00f3n para ver sus Grupos de Recursos/recursos), construido desde la exportaci\u00f3n de Governance.', 'Organograma interativo de Grupos de Gerenciamento e Assinaturas (expanda uma assinatura para ver seus Grupos de Recursos/recursos), constru\u00eddo a partir da exporta\u00e7\u00e3o do Governance.')}</div>
+            <div class="section-title security-title">{bi('Hierarchy map', 'Mapa de jerarquía', 'Mapa de hierarquia')}{it('Interactive org-chart of Management Groups and Subscriptions (expand a subscription to see its Resource Groups/resources), built from the Governance export.', 'Organigrama interactivo de Grupos de Administración y Suscripciones (expande una suscripción para ver sus Grupos de Recursos/recursos), construido desde la exportación de Governance.', 'Organograma interativo de Grupos de Gerenciamento e Assinaturas (expanda uma assinatura para ver seus Grupos de Recursos/recursos), construído a partir da exportação do Governance.')}</div>
             {hierarchy_note_html}
             {hierarchy_html}
         </div>
@@ -3083,28 +3087,28 @@ class DashboardGenerator:
             <div class="rg-explorer-wrap">{resource_explorer_html}</div>
         </div>
         <div class="security-two-column">
-            <div class="security-panel"><h3>{bi('Policy assignments', 'Asignaciones de pol\u00edticas', 'Atribui\u00e7\u00f5es de pol\u00edtica')}</h3>{policy_assignments_table}</div>
-            <div class="security-panel"><h3>{bi('Custom policy definitions', 'Definiciones de pol\u00edticas personalizadas', 'Defini\u00e7\u00f5es de pol\u00edtica personalizadas')}</h3>{custom_policies_table}</div>
+            <div class="security-panel"><h3>{bi('Policy assignments', 'Asignaciones de políticas', 'Atribuições de política')}</h3>{policy_assignments_table}</div>
+            <div class="security-panel"><h3>{bi('Custom policy definitions', 'Definiciones de políticas personalizadas', 'Definições de política personalizadas')}</h3>{custom_policies_table}</div>
         </div>
         <div class="security-two-column">
-            <div class="security-panel"><h3>{bi('Non-compliant resources', 'Recursos no conformes', 'Recursos n\u00e3o conformes')}</h3>{policy_compliance_table}</div>
+            <div class="security-panel"><h3>{bi('Non-compliant resources', 'Recursos no conformes', 'Recursos não conformes')}</h3>{policy_compliance_table}</div>
             <div class="security-panel"><h3>{bi('Resource locks', 'Bloqueos de recursos', 'Bloqueios de recursos')}</h3>{locks_table}</div>
         </div>
         <div class="security-panel">
-            <h3>{bi('Policy exemptions', 'Exenciones de pol\u00edtica', 'Isen\u00e7\u00f5es de pol\u00edtica')}</h3>
+            <h3>{bi('Policy exemptions', 'Exenciones de política', 'Isenções de política')}</h3>
             {policy_exemptions_table}
         </div>
         <div class="security-two-column">
-            <div class="security-panel"><h3>{bi('Role assignments', 'Asignaciones de roles', 'Atribui\u00e7\u00f5es de fun\u00e7\u00e3o')}</h3>{role_assignments_table}</div>
-            <div class="security-panel"><h3>{bi('Custom role definitions', 'Definiciones de roles personalizados', 'Defini\u00e7\u00f5es de fun\u00e7\u00e3o personalizadas')}</h3>{custom_roles_table}</div>
+            <div class="security-panel"><h3>{bi('Role assignments', 'Asignaciones de roles', 'Atribuições de função')}</h3>{role_assignments_table}</div>
+            <div class="security-panel"><h3>{bi('Custom role definitions', 'Definiciones de roles personalizados', 'Definições de função personalizadas')}</h3>{custom_roles_table}</div>
         </div>
         <div class="security-two-column">
             <div class="security-panel"><h3>{bi('Defender for Cloud plans', 'Planes de Defender for Cloud', 'Planos do Defender for Cloud')}</h3>{defender_plans_table}</div>
-            <div class="security-panel"><h3>{bi('Secure Score by subscription', 'Secure Score por suscripci\u00f3n', 'Secure Score por assinatura')}{it('Microsoft Defender Secure Score percentage per subscription, from the Defender for Cloud scoring API.', 'Porcentaje del Secure Score de Microsoft Defender por suscripci\u00f3n, de la API de puntuaci\u00f3n de Defender for Cloud.', 'Percentual do Secure Score do Microsoft Defender por assinatura, da API de pontua\u00e7\u00e3o do Defender for Cloud.')}</h3>{secure_scores_table}</div>
+            <div class="security-panel"><h3>{bi('Secure Score by subscription', 'Secure Score por suscripción', 'Secure Score por assinatura')}{it('Microsoft Defender Secure Score percentage per subscription, from the Defender for Cloud scoring API.', 'Porcentaje del Secure Score de Microsoft Defender por suscripción, de la API de puntuación de Defender for Cloud.', 'Percentual do Secure Score do Microsoft Defender por assinatura, da API de pontuação do Defender for Cloud.')}</h3>{secure_scores_table}</div>
         </div>
         <div class="security-two-column">
-            <div class="security-panel"><h3>{bi('Resources by type & location', 'Recursos por tipo y ubicaci\u00f3n', 'Recursos por tipo e localiza\u00e7\u00e3o')}</h3>{resource_summary_table}</div>
-            <div class="security-panel"><h3>{bi('Orphaned resources (cost savings)', 'Recursos hu\u00e9rfanos (ahorro de costos)', 'Recursos \u00f3rf\u00e3os (economia de custos)')}</h3>{orphaned_table}</div>
+            <div class="security-panel"><h3>{bi('Resources by type & location', 'Recursos por tipo y ubicación', 'Recursos por tipo e localização')}</h3>{resource_summary_table}</div>
+            <div class="security-panel"><h3>{bi('Orphaned resources (cost savings)', 'Recursos huérfanos (ahorro de costos)', 'Recursos órfãos (economia de custos)')}</h3>{orphaned_table}</div>
         </div>
         <div class="section">
             <div class="section-title security-title">{bi('Virtual networks', 'Redes virtuales', 'Redes virtuais')}{it('Network topology inventory (address spaces, subnets, DDoS protection) collected during the Discovery phase.', 'Inventario de topología de red (espacios de direcciones, subredes, protección DDoS) recolectado durante la fase de Discovery.', 'Inventário de topologia de rede (espaços de endereços, sub-redes, proteção DDoS) coletado durante a fase de Discovery.')}</div>
@@ -3238,7 +3242,7 @@ class DashboardGenerator:
                 forecast_series[n - 1] = values[-1]  # connect the dashed segment to the last real point
                 forecast_badge = (
                     f'<span class="finops-trend-delta" style="color:var(--cp-warning);">'
-                    f'{bi("Next month forecast", "Pron\u00f3stico pr\u00f3ximo mes", "Previs\u00e3o do pr\u00f3ximo m\u00eas")}: ${forecast_value:,.0f}</span>'
+                    f'{bi("Next month forecast", "Pronóstico próximo mes", "Previsão do próximo mês")}: ${forecast_value:,.0f}</span>'
                 )
             delta_html = ""
             if n >= 2 and values[-2]:
@@ -3248,7 +3252,7 @@ class DashboardGenerator:
                     arrow, color = "\u25cf", "var(--cp-text-muted)"
                 delta_html = (
                     f'<span class="finops-trend-delta" style="color:{color};">{arrow} {abs(delta_pct):.1f}% '
-                    f'{bi("vs prior month", "vs. mes anterior", "vs. m\u00eas anterior")}</span>'
+                    f'{bi("vs prior month", "vs. mes anterior", "vs. mês anterior")}</span>'
                 )
             self._chart_data["costTrend"] = {
                 "type": "line", "canvasId": "costTrendChart",
@@ -3265,7 +3269,7 @@ class DashboardGenerator:
                 <div class="finops-trend-head">
                     <div>
                         <span class="finops-trend-total">${values[-1]:,.0f}</span>
-                        <span class="finops-trend-total-label">{bi("latest month", "\u00faltimo mes", "\u00faltimo m\u00eas")}</span>
+                        <span class="finops-trend-total-label">{bi("latest month", "último mes", "último mês")}</span>
                     </div>
                     {delta_html}
                     {forecast_badge}
@@ -3321,7 +3325,7 @@ class DashboardGenerator:
                 for name, v in items
             )
             table_html = f"""<div class="security-table-wrap"><table>
-                <thead><tr><th>{col_label}</th><th>{bi('Cost', 'Costo', 'Custo')}</th><th>{bi('Share', 'Participaci\u00f3n', 'Participa\u00e7\u00e3o')}</th></tr></thead>
+                <thead><tr><th>{col_label}</th><th>{bi('Cost', 'Costo', 'Custo')}</th><th>{bi('Share', 'Participación', 'Participação')}</th></tr></thead>
                 <tbody>{table_rows}</tbody>
             </table></div>"""
             return chart_table_block(chart_html, table_html)
@@ -3498,7 +3502,7 @@ class DashboardGenerator:
             services = sorted({r.get("ServiceName") for r in rows if r.get("ServiceName")})
             months = sorted({r.get("BillingMonth") for r in rows if r.get("BillingMonth") is not None}, key=month_sort_key)
             if not services or not months:
-                return f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a fun\u00e7\u00e3o Cost Management Reader).")}</p>'
+                return f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a função Cost Management Reader).")}</p>'
             cost_map = defaultdict(float)
             totals = defaultdict(float)
             for r in rows:
@@ -3513,7 +3517,7 @@ class DashboardGenerator:
             currency = next((r.get("Currency") for r in rows if r.get("Currency")), "") or ""
             month_totals = {m: sum(cost_map.get((s, m), 0) for s in services) for m in months}
             grand_total = sum(totals.values())
-            header = f"<th>{bi('Service', 'Servicio', 'Servi\u00e7o')}</th>" + "".join(
+            header = f"<th>{bi('Service', 'Servicio', 'Serviço')}</th>" + "".join(
                 f'<th class="num">{escape(month_label(m))}</th>' for m in months
             ) + f'<th class="num">{bi("Total", "Total", "Total")}</th>'
             limit = 15
@@ -3540,7 +3544,7 @@ class DashboardGenerator:
             per-subscription rows embedded as JSON, so any combination of subscriptions can be
             selected at once - not just one at a time."""
             if not rows:
-                return f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a fun\u00e7\u00e3o Cost Management Reader).")}</p>'
+                return f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a função Cost Management Reader).")}</p>'
             subs = sorted({r.get("Subscription") for r in rows if r.get("Subscription")})
             if len(subs) <= 1:
                 # Only one subscription in scope - a checkbox filter would be pointless, but
@@ -3550,7 +3554,7 @@ class DashboardGenerator:
                     return pivot_html
                 label = (
                     '<div class="cost-pivot-toolbar cost-pivot-static-label">'
-                    f'<span class="cost-pivot-toolbar-label">{bi("Subscription", "Suscripci\u00f3n", "Assinatura")}:</span>'
+                    f'<span class="cost-pivot-toolbar-label">{bi("Subscription", "Suscripción", "Assinatura")}:</span>'
                     f'<span class="cost-pivot-sub-badge">{escape(subs[0])}</span>'
                     '</div>'
                 )
@@ -3601,7 +3605,7 @@ class DashboardGenerator:
 
         def render_budget_bars(rows):
             if not rows:
-                return f'<p class="empty-state">{bi("No budgets configured (Microsoft.Consumption/budgets).", "No hay presupuestos configurados (Microsoft.Consumption/budgets).", "Nenhum or\u00e7amento configurado (Microsoft.Consumption/budgets).")}</p>'
+                return f'<p class="empty-state">{bi("No budgets configured (Microsoft.Consumption/budgets).", "No hay presupuestos configurados (Microsoft.Consumption/budgets).", "Nenhum orçamento configurado (Microsoft.Consumption/budgets).")}</p>'
             rows_html = ""
             for b in sorted(rows, key=lambda r: r.get("_pct", 0), reverse=True):
                 pct = min(b.get("_pct", 0), 100)
@@ -3650,7 +3654,7 @@ class DashboardGenerator:
                     "TopIssue": bi(worst.get("title", ""), worst.get("title_es", worst.get("title", "")), worst.get("title_pt", worst.get("title", ""))),
                 })
             if not cross_rows:
-                return f'<p class="empty-state">{bi("No expensive services currently have open findings in other pillars.", "Ning\u00fan servicio costoso tiene actualmente hallazgos abiertos en otros pilares.", "Nenhum servi\u00e7o caro possui atualmente descobertas abertas em outros pilares.")}</p>'
+                return f'<p class="empty-state">{bi("No expensive services currently have open findings in other pillars.", "Ningún servicio costoso tiene actualmente hallazgos abiertos en otros pilares.", "Nenhum serviço caro possui atualmente descobertas abertas em outros pilares.")}</p>'
             return render_table(cross_rows, [
                 ("Service", "Service", "Servicio", False),
                 ("CostDisplay", "6-mo Cost", "Costo 6 meses", True),
@@ -3672,8 +3676,8 @@ class DashboardGenerator:
         <div class="security-summary-band">
             <div>
                 <div class="security-eyebrow" style="color: var(--cp-success);">COST OPTIMIZATION</div>
-                <h2>{bi('Cost optimization opportunities', 'Oportunidades de optimizaci\u00f3n de costos', 'Oportunidades de otimiza\u00e7\u00e3o de custos')}</h2>
-                <p>{bi('Right-sizing, idle/orphaned assets, Advisor cost recommendations, and reservation coverage in one view.', 'Ajuste de tama\u00f1o, activos inactivos/hu\u00e9rfanos, recomendaciones de costos de Advisor y cobertura de reservas en una sola vista.', 'Ajuste de tamanho, ativos ociosos/\u00f3rf\u00e3os, recomenda\u00e7\u00f5es de custo do Advisor e cobertura de reservas em uma \u00fanica vis\u00e3o.')}</p>
+                <h2>{bi('Cost optimization opportunities', 'Oportunidades de optimización de costos', 'Oportunidades de otimização de custos')}</h2>
+                <p>{bi('Right-sizing, idle/orphaned assets, Advisor cost recommendations, and reservation coverage in one view.', 'Ajuste de tamaño, activos inactivos/huérfanos, recomendaciones de costos de Advisor y cobertura de reservas en una sola vista.', 'Ajuste de tamanho, ativos ociosos/órfãos, recomendações de custo do Advisor e cobertura de reservas em uma única visão.')}</p>
             </div>
             <div class="security-score-mark" style="color: var(--cp-success);">{savings_text}</div>
         </div>
@@ -3681,53 +3685,53 @@ class DashboardGenerator:
 
         <div class="section">
             <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Cost trends', 'Tendencias de costos', 'Tendências de custos')}{it('Monthly spend trend from Cost Management, compared against the previous period.', 'Tendencia de gasto mensual de Cost Management, comparada con el período anterior.', 'Tendência de gasto mensal do Cost Management, comparada com o período anterior.')}</div>
-            {cost_trend_chart if cost_trend_chart else f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a fun\u00e7\u00e3o Cost Management Reader).")}</p>'}
+            {cost_trend_chart if cost_trend_chart else f'<p class="empty-state">{bi("No actual cost data found (requires Cost Management Reader).", "No se encontraron datos de costo real (requiere el rol Cost Management Reader).", "Nenhum dado de custo real encontrado (requer a função Cost Management Reader).")}</p>'}
             <div class="security-two-column">
-                <div class="security-panel"><h3>{bi('Cost by service', 'Costo por servicio', 'Custo por servi\u00e7o')}</h3>{cost_by_service_bars}</div>
-                <div class="security-panel"><h3>{bi('Cost by subscription', 'Costo por suscripci\u00f3n', 'Custo por assinatura')}</h3>{cost_by_subscription_bars}</div>
+                <div class="security-panel"><h3>{bi('Cost by service', 'Costo por servicio', 'Custo por serviço')}</h3>{cost_by_service_bars}</div>
+                <div class="security-panel"><h3>{bi('Cost by subscription', 'Costo por suscripción', 'Custo por assinatura')}</h3>{cost_by_subscription_bars}</div>
             </div>
             <div class="security-panel">
-                <h3>{bi('Cost by region', 'Costo por regi\u00f3n', 'Custo por regi\u00e3o')}</h3>
+                <h3>{bi('Cost by region', 'Costo por región', 'Custo por região')}</h3>
                 {cost_by_region_bars}
             </div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Budgets vs. actual spend', 'Presupuestos vs. gasto real', 'Or\u00e7amentos vs. gasto real')}{it('Configured Azure Budgets compared with actual spend to date, highlighting budgets at risk of being exceeded.', 'Presupuestos de Azure configurados comparados con el gasto real a la fecha, resaltando los que est\u00e1n en riesgo de excederse.', 'Or\u00e7amentos do Azure configurados comparados com o gasto real at\u00e9 o momento, destacando os que est\u00e3o em risco de serem excedidos.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Budgets vs. actual spend', 'Presupuestos vs. gasto real', 'Orçamentos vs. gasto real')}{it('Configured Azure Budgets compared with actual spend to date, highlighting budgets at risk of being exceeded.', 'Presupuestos de Azure configurados comparados con el gasto real a la fecha, resaltando los que están en riesgo de excederse.', 'Orçamentos do Azure configurados comparados com o gasto real até o momento, destacando os que estão em risco de serem excedidos.')}</div>
             {budget_bars_html}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-danger);">{bi('Expensive services with open risk findings', 'Servicios costosos con hallazgos de riesgo abiertos', 'Servi\u00e7os caros com descobertas de risco abertas')}{it('High-spend services cross-referenced with open Advisor/Defender findings, to prioritize cost and risk together.', 'Servicios de mayor gasto cruzados con hallazgos abiertos de Advisor/Defender, para priorizar costo y riesgo en conjunto.', 'Servi\u00e7os de maior gasto cruzados com descobertas abertas do Advisor/Defender, para priorizar custo e risco juntos.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-danger);">{bi('Expensive services with open risk findings', 'Servicios costosos con hallazgos de riesgo abiertos', 'Serviços caros com descobertas de risco abertas')}{it('High-spend services cross-referenced with open Advisor/Defender findings, to prioritize cost and risk together.', 'Servicios de mayor gasto cruzados con hallazgos abiertos de Advisor/Defender, para priorizar costo y riesgo en conjunto.', 'Serviços de maior gasto cruzados com descobertas abertas do Advisor/Defender, para priorizar custo e risco juntos.')}</div>
             {expensive_at_risk_table}
         </div>
 
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Right-sizing opportunities', 'Oportunidades de ajuste de tama\u00f1o', 'Oportunidades de ajuste de tamanho')}{it('Advisor recommendations to resize or shut down underutilized compute and database resources.', 'Recomendaciones de Advisor para redimensionar o apagar recursos de c\u00f3mputo y bases de datos subutilizados.', 'Recomenda\u00e7\u00f5es do Advisor para redimensionar ou desligar recursos de computa\u00e7\u00e3o e banco de dados subutilizados.')}</div>
-            <div class="security-panel" style="margin-bottom: 18px;"><h3>{bi('Virtual Machines', 'M\u00e1quinas Virtuales', 'M\u00e1quinas Virtuais')}</h3>{render_distribution(vm_rightsizing)}{vm_table}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Right-sizing opportunities', 'Oportunidades de ajuste de tamaño', 'Oportunidades de ajuste de tamanho')}{it('Advisor recommendations to resize or shut down underutilized compute and database resources.', 'Recomendaciones de Advisor para redimensionar o apagar recursos de cómputo y bases de datos subutilizados.', 'Recomendações do Advisor para redimensionar ou desligar recursos de computação e banco de dados subutilizados.')}</div>
+            <div class="security-panel" style="margin-bottom: 18px;"><h3>{bi('Virtual Machines', 'Máquinas Virtuales', 'Máquinas Virtuais')}</h3>{render_distribution(vm_rightsizing)}{vm_table}</div>
             <div class="security-panel" style="margin-bottom: 18px;"><h3>{bi('SQL Databases', 'Bases de Datos SQL', 'Bancos de Dados SQL')}</h3>{render_distribution(sql_rightsizing)}{sql_table}</div>
             <div class="security-panel" style="margin-bottom: 18px;"><h3>{bi('App Service Plans', 'Planes de App Service', 'Planos do App Service')}</h3>{render_distribution(plan_rightsizing)}{plan_table}</div>
             <div class="security-panel"><h3>{bi('Storage Accounts', 'Cuentas de Almacenamiento', 'Contas de Armazenamento')}</h3>{render_distribution(storage_activity)}{storage_table}</div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Idle and orphaned resources', 'Recursos inactivos y hu\u00e9rfanos', 'Recursos ociosos e \u00f3rf\u00e3os')}{it('Resources with no active workload (unattached disks, unused public IPs, stopped-but-billed VMs) that are safe cleanup candidates.', 'Recursos sin carga de trabajo activa (discos sin adjuntar, IPs p\u00fablicas sin uso, VMs detenidas pero facturadas) candidatos seguros para limpieza.', 'Recursos sem carga de trabalho ativa (discos n\u00e3o anexados, IPs p\u00fablicos n\u00e3o utilizados, VMs paradas mas cobradas) candidatos seguros para limpeza.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Idle and orphaned resources', 'Recursos inactivos y huérfanos', 'Recursos ociosos e órfãos')}{it('Resources with no active workload (unattached disks, unused public IPs, stopped-but-billed VMs) that are safe cleanup candidates.', 'Recursos sin carga de trabajo activa (discos sin adjuntar, IPs públicas sin uso, VMs detenidas pero facturadas) candidatos seguros para limpieza.', 'Recursos sem carga de trabalho ativa (discos não anexados, IPs públicos não utilizados, VMs paradas mas cobradas) candidatos seguros para limpeza.')}</div>
             <div class="security-two-column">
                 <div class="security-panel"><h3>{bi('Deallocated VMs', 'VMs Desasignadas', 'VMs Desalocadas')}</h3>{dealloc_table}</div>
-                <div class="security-panel"><h3>{bi('Unattached Managed Disks', 'Discos Administrados No Adjuntos', 'Discos Gerenciados N\u00e3o Anexados')}</h3>{unattached_disks_table}</div>
+                <div class="security-panel"><h3>{bi('Unattached Managed Disks', 'Discos Administrados No Adjuntos', 'Discos Gerenciados Não Anexados')}</h3>{unattached_disks_table}</div>
             </div>
             <div class="security-panel">
-                <h3>{bi('Orphaned resources (all types)', 'Recursos hu\u00e9rfanos (todos los tipos)', 'Recursos \u00f3rf\u00e3os (todos os tipos)')}</h3>
+                <h3>{bi('Orphaned resources (all types)', 'Recursos huérfanos (todos los tipos)', 'Recursos órfãos (todos os tipos)')}</h3>
                 {orphaned_table}
             </div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Actual spend (last 6 months)', 'Gasto real (\u00faltimos 6 meses)', 'Gasto real (\u00faltimos 6 meses)')}{it('Six-month historical spend by service, from Cost Management usage details.', 'Gasto hist\u00f3rico de seis meses por servicio, de los detalles de uso de Cost Management.', 'Gasto hist\u00f3rico de seis meses por servi\u00e7o, dos detalhes de uso do Cost Management.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Actual spend (last 6 months)', 'Gasto real (últimos 6 meses)', 'Gasto real (últimos 6 meses)')}{it('Six-month historical spend by service, from Cost Management usage details.', 'Gasto histórico de seis meses por servicio, de los detalles de uso de Cost Management.', 'Gasto histórico de seis meses por serviço, dos detalhes de uso do Cost Management.')}</div>
             {actual_cost_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Extended FinOps checks', 'Verificaciones FinOps extendidas', 'Verifica\u00e7\u00f5es FinOps estendidas')}{it('Additional FinOps hygiene checks (cost allocation tagging, anomaly detection) beyond the core recommendations.', 'Verificaciones adicionales de higiene FinOps (etiquetado para asignaci\u00f3n de costos, detecci\u00f3n de anomal\u00edas) m\u00e1s all\u00e1 de las recomendaciones principales.', 'Verifica\u00e7\u00f5es adicionais de higiene FinOps (tags para aloca\u00e7\u00e3o de custos, detec\u00e7\u00e3o de anomalias) al\u00e9m das recomenda\u00e7\u00f5es principais.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Extended FinOps checks', 'Verificaciones FinOps extendidas', 'Verificações FinOps estendidas')}{it('Additional FinOps hygiene checks (cost allocation tagging, anomaly detection) beyond the core recommendations.', 'Verificaciones adicionales de higiene FinOps (etiquetado para asignación de costos, detección de anomalías) más allá de las recomendaciones principales.', 'Verificações adicionais de higiene FinOps (tags para alocação de custos, detecção de anomalias) além das recomendações principais.')}</div>
             {extended_recs_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Advisor cost recommendations', 'Recomendaciones de costos de Advisor', 'Recomenda\u00e7\u00f5es de custo do Advisor')}{it('Cost optimization recommendations generated by Azure Advisor.', 'Recomendaciones de optimizaci\u00f3n de costos generadas por Azure Advisor.', 'Recomenda\u00e7\u00f5es de otimiza\u00e7\u00e3o de custo geradas pelo Azure Advisor.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Advisor cost recommendations', 'Recomendaciones de costos de Advisor', 'Recomendações de custo do Advisor')}{it('Cost optimization recommendations generated by Azure Advisor.', 'Recomendaciones de optimización de costos generadas por Azure Advisor.', 'Recomendações de otimização de custo geradas pelo Azure Advisor.')}</div>
             {cost_recs_table}
         </div>
         <div class="section">
@@ -3735,7 +3739,7 @@ class DashboardGenerator:
             {reservation_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Action items', 'Elementos de acci\u00f3n', 'Itens de a\u00e7\u00e3o')}{it('Prioritized cost actions, ranked by estimated savings impact.', 'Acciones de costo priorizadas, ordenadas por el ahorro estimado.', 'A\u00e7\u00f5es de custo priorizadas, ordenadas pelo impacto de economia estimado.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-success);">{bi('Action items', 'Elementos de acción', 'Itens de ação')}{it('Prioritized cost actions, ranked by estimated savings impact.', 'Acciones de costo priorizadas, ordenadas por el ahorro estimado.', 'Ações de custo priorizadas, ordenadas pelo impacto de economia estimado.')}</div>
             {self._render_actions_for_pillar("Cost Optimization")}
         </div>"""
 
@@ -3791,7 +3795,7 @@ class DashboardGenerator:
         """Render the action-item cards for a single pillar (used by the dedicated pillar tabs)."""
         items = [a for a in self.engine.action_items if a["pillar"] == pillar]
         if not items:
-            return f'<div class="action-list" data-pillar="{escape(pillar)}"><p class="empty-state">{bi("No action items for this pillar.", "Sin elementos de acci\u00f3n para este pilar.", "Sem itens de a\u00e7\u00e3o para este pilar.")}</p></div>'
+            return f'<div class="action-list" data-pillar="{escape(pillar)}"><p class="empty-state">{bi("No action items for this pillar.", "Sin elementos de acción para este pilar.", "Sem itens de ação para este pilar.")}</p></div>'
         cards = "".join(self._render_action_card(action, i, show_pillar=False) for i, action in enumerate(items, 1))
         return f'<div class="action-list" data-pillar="{escape(pillar)}">{cards}</div>'
 
@@ -3799,14 +3803,14 @@ class DashboardGenerator:
         """Render the subcategory weight/health breakdown table for a single pillar (used by the dedicated pillar tabs)."""
         rows = self.engine.breakdowns.get(pillar, {}).get("rows", [])
         if not rows:
-            return f'<p class="empty-state">{bi("Score breakdown unavailable.", "Desglose de puntaje no disponible.", "Detalhamento de pontua\u00e7\u00e3o indispon\u00edvel.")}</p>'
+            return f'<p class="empty-state">{bi("Score breakdown unavailable.", "Desglose de puntaje no disponible.", "Detalhamento de pontuação indisponível.")}</p>'
         rows_html = "".join(
             f"<tr data-subcat=\"{escape(pillar)}|{escape(r['subcategory'])}\"><td>{bi(str(r['subcategory']), str(SUBCATEGORY_ES.get(r['subcategory'], r['subcategory'])), str(SUBCATEGORY_PT.get(r['subcategory'], r['subcategory'])))}</td><td class='num'>{r['weight']}</td>"
             f"<td class='num sc-ht'>{r['healthy']}/{r['total']}</td><td class='num sc-pct'>{r['pct']}%</td></tr>"
             for r in rows
         )
         return f"""<div class="security-table-wrap"><table>
-            <thead><tr><th>{bi('Subcategory', 'Subcategor\u00eda', 'Subcategoria')}</th><th>{bi('Weight', 'Peso', 'Peso')}</th><th>{bi('Healthy/Total', 'Saludable/Total', 'Saud\u00e1vel/Total')}</th><th>{bi('Score', 'Puntaje', 'Pontua\u00e7\u00e3o')}</th></tr></thead>
+            <thead><tr><th>{bi('Subcategory', 'Subcategoría', 'Subcategoria')}</th><th>{bi('Weight', 'Peso', 'Peso')}</th><th>{bi('Healthy/Total', 'Saludable/Total', 'Saudável/Total')}</th><th>{bi('Score', 'Puntaje', 'Pontuação')}</th></tr></thead>
             <tbody>{rows_html}</tbody>
         </table></div>"""
 
@@ -3955,23 +3959,23 @@ class DashboardGenerator:
         <div class="security-summary-band">
             <div>
                 <div class="security-eyebrow" style="color: var(--cp-link);">RELIABILITY</div>
-                <h2>{bi('High availability and disaster recovery', 'Alta disponibilidad y recuperaci\u00f3n ante desastres', 'Alta disponibilidade e recupera\u00e7\u00e3o de desastres')}</h2>
-                <p>{bi('Availability Zones, backup coverage, DDoS protection, and Advisor high-availability recommendations in one view.', 'Zonas de Disponibilidad, cobertura de backup, protecci\u00f3n DDoS y recomendaciones de alta disponibilidad de Advisor en una sola vista.', 'Zonas de Disponibilidade, cobertura de backup, prote\u00e7\u00e3o DDoS e recomenda\u00e7\u00f5es de alta disponibilidade do Advisor em uma \u00fanica vis\u00e3o.')}</p>
+                <h2>{bi('High availability and disaster recovery', 'Alta disponibilidad y recuperación ante desastres', 'Alta disponibilidade e recuperação de desastres')}</h2>
+                <p>{bi('Availability Zones, backup coverage, DDoS protection, and Advisor high-availability recommendations in one view.', 'Zonas de Disponibilidad, cobertura de backup, protección DDoS y recomendaciones de alta disponibilidad de Advisor en una sola vista.', 'Zonas de Disponibilidade, cobertura de backup, proteção DDoS e recomendações de alta disponibilidade do Advisor em uma única visão.')}</p>
             </div>
             <div class="security-score-mark" style="color: var(--cp-link);"><span data-score="Reliability" data-score-suffix="/100">{score}/100</span></div>
         </div>
         <div class="security-stats">{stat_html}</div>
 
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('VMs without Availability Zones', 'VMs sin Zonas de Disponibilidad', 'VMs sem Zonas de Disponibilidade')}{it('Virtual machines not deployed across Availability Zones, representing a single point of failure risk.', 'M\u00e1quinas virtuales que no est\u00e1n distribuidas en Zonas de Disponibilidad, lo que representa un riesgo de punto \u00fanico de falla.', 'M\u00e1quinas virtuais n\u00e3o distribu\u00eddas em Zonas de Disponibilidade, representando um risco de ponto \u00fanico de falha.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('VMs without Availability Zones', 'VMs sin Zonas de Disponibilidad', 'VMs sem Zonas de Disponibilidade')}{it('Virtual machines not deployed across Availability Zones, representing a single point of failure risk.', 'Máquinas virtuales que no están distribuidas en Zonas de Disponibilidad, lo que representa un riesgo de punto único de falla.', 'Máquinas virtuais não distribuídas em Zonas de Disponibilidade, representando um risco de ponto único de falha.')}</div>
             {vms_table}
         </div>
         <div class="security-two-column">
             <div class="security-panel"><h3>{bi('Backup vault coverage', 'Cobertura de vaults de backup', 'Cobertura de vaults de backup')}</h3>{backups_table}</div>
-            <div class="security-panel"><h3>{bi('VNets without DDoS Protection', 'VNets sin Protecci\u00f3n DDoS', 'VNets sem Prote\u00e7\u00e3o DDoS')}</h3>{vnets_table}</div>
+            <div class="security-panel"><h3>{bi('VNets without DDoS Protection', 'VNets sin Protección DDoS', 'VNets sem Proteção DDoS')}</h3>{vnets_table}</div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Real backup coverage (protected items)', 'Cobertura real de backup (elementos protegidos)', 'Cobertura real de backup (itens protegidos)')}{it('Resources actually protected by Azure Backup / Recovery Services vaults, versus resources that should be protected.', 'Recursos realmente protegidos por Azure Backup / b\u00f3vedas de Recovery Services, frente a los recursos que deber\u00edan estarlo.', 'Recursos realmente protegidos por Azure Backup / cofres do Recovery Services, versus os recursos que deveriam estar protegidos.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Real backup coverage (protected items)', 'Cobertura real de backup (elementos protegidos)', 'Cobertura real de backup (itens protegidos)')}{it('Resources actually protected by Azure Backup / Recovery Services vaults, versus resources that should be protected.', 'Recursos realmente protegidos por Azure Backup / bóvedas de Recovery Services, frente a los recursos que deberían estarlo.', 'Recursos realmente protegidos por Azure Backup / cofres do Recovery Services, versus os recursos que deveriam estar protegidos.')}</div>
             {protected_items_table}
         </div>
         <div class="section">
@@ -3979,15 +3983,15 @@ class DashboardGenerator:
             {health_events_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Advisor reliability recommendations', 'Recomendaciones de confiabilidad de Advisor', 'Recomenda\u00e7\u00f5es de confiabilidade do Advisor')}{it('Reliability recommendations generated by Azure Advisor.', 'Recomendaciones de confiabilidad generadas por Azure Advisor.', 'Recomenda\u00e7\u00f5es de confiabilidade geradas pelo Azure Advisor.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Advisor reliability recommendations', 'Recomendaciones de confiabilidad de Advisor', 'Recomendações de confiabilidade do Advisor')}{it('Reliability recommendations generated by Azure Advisor.', 'Recomendaciones de confiabilidad generadas por Azure Advisor.', 'Recomendações de confiabilidade geradas pelo Azure Advisor.')}</div>
             {recs_block}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontua\u00e7\u00e3o')}{it('How the reliability score is calculated, broken down by category and subcategory.', 'C\u00f3mo se calcula el puntaje de confiabilidad, desglosado por categor\u00eda y subcategor\u00eda.', 'Como a pontua\u00e7\u00e3o de confiabilidade \u00e9 calculada, detalhada por categoria e subcategoria.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontuação')}{it('How the reliability score is calculated, broken down by category and subcategory.', 'Cómo se calcula el puntaje de confiabilidad, desglosado por categoría y subcategoría.', 'Como a pontuação de confiabilidade é calculada, detalhada por categoria e subcategoria.')}</div>
             {self._render_subcategory_table("Reliability")}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Action items', 'Elementos de acci\u00f3n', 'Itens de a\u00e7\u00e3o')}{it('Prioritized reliability actions, ranked by score impact.', 'Acciones de confiabilidad priorizadas, ordenadas por impacto en el puntaje.', 'A\u00e7\u00f5es de confiabilidade priorizadas, ordenadas pelo impacto na pontua\u00e7\u00e3o.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-link);">{bi('Action items', 'Elementos de acción', 'Itens de ação')}{it('Prioritized reliability actions, ranked by score impact.', 'Acciones de confiabilidad priorizadas, ordenadas por impacto en el puntaje.', 'Ações de confiabilidade priorizadas, ordenadas pelo impacto na pontuação.')}</div>
             {self._render_actions_for_pillar("Reliability")}
         </div>"""
 
@@ -4077,30 +4081,30 @@ class DashboardGenerator:
         <div class="security-summary-band">
             <div>
                 <div class="security-eyebrow" style="color: var(--cp-warning);">PERFORMANCE EFFICIENCY</div>
-                <h2>{bi('Workload scaling and utilization', 'Escalado y utilizaci\u00f3n de cargas de trabajo', 'Escalonamento e utiliza\u00e7\u00e3o de cargas de trabalho')}</h2>
-                <p>{bi('Saturated VMs and SQL databases, plus Advisor performance recommendations in one view.', 'VMs y bases de datos SQL saturadas, m\u00e1s recomendaciones de rendimiento de Advisor en una sola vista.', 'VMs e bancos de dados SQL saturados, al\u00e9m das recomenda\u00e7\u00f5es de desempenho do Advisor em uma \u00fanica vis\u00e3o.')}</p>
+                <h2>{bi('Workload scaling and utilization', 'Escalado y utilización de cargas de trabajo', 'Escalonamento e utilização de cargas de trabalho')}</h2>
+                <p>{bi('Saturated VMs and SQL databases, plus Advisor performance recommendations in one view.', 'VMs y bases de datos SQL saturadas, más recomendaciones de rendimiento de Advisor en una sola vista.', 'VMs e bancos de dados SQL saturados, além das recomendações de desempenho do Advisor em uma única visão.')}</p>
             </div>
             <div class="security-score-mark" style="color: var(--cp-warning);"><span data-score="Performance Efficiency" data-score-suffix="/100">{score}/100</span></div>
         </div>
         <div class="security-stats">{stat_html}</div>
 
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Resource saturation', 'Saturaci\u00f3n de recursos', 'Satura\u00e7\u00e3o de recursos')}{it('CPU, memory and other utilization metrics showing resources running near capacity.', 'M\u00e9tricas de CPU, memoria y otros indicadores de uso que muestran recursos operando cerca del l\u00edmite de capacidad.', 'M\u00e9tricas de CPU, mem\u00f3ria e outros indicadores de uso mostrando recursos operando perto da capacidade m\u00e1xima.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Resource saturation', 'Saturación de recursos', 'Saturação de recursos')}{it('CPU, memory and other utilization metrics showing resources running near capacity.', 'Métricas de CPU, memoria y otros indicadores de uso que muestran recursos operando cerca del límite de capacidad.', 'Métricas de CPU, memória e outros indicadores de uso mostrando recursos operando perto da capacidade máxima.')}</div>
             <div class="security-two-column">
-                <div class="security-panel"><h3>{bi('Virtual Machines', 'M\u00e1quinas Virtuales', 'M\u00e1quinas Virtuais')}</h3>{vm_table}</div>
+                <div class="security-panel"><h3>{bi('Virtual Machines', 'Máquinas Virtuales', 'Máquinas Virtuais')}</h3>{vm_table}</div>
                 <div class="security-panel"><h3>{bi('SQL Databases', 'Bases de Datos SQL', 'Bancos de Dados SQL')}</h3>{sql_table}</div>
             </div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Advisor performance recommendations', 'Recomendaciones de rendimiento de Advisor', 'Recomenda\u00e7\u00f5es de desempenho do Advisor')}{it('Performance recommendations generated by Azure Advisor.', 'Recomendaciones de rendimiento generadas por Azure Advisor.', 'Recomenda\u00e7\u00f5es de desempenho geradas pelo Azure Advisor.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Advisor performance recommendations', 'Recomendaciones de rendimiento de Advisor', 'Recomendações de desempenho do Advisor')}{it('Performance recommendations generated by Azure Advisor.', 'Recomendaciones de rendimiento generadas por Azure Advisor.', 'Recomendações de desempenho geradas pelo Azure Advisor.')}</div>
             {recs_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontua\u00e7\u00e3o')}{it('How the performance score is calculated, broken down by category and subcategory.', 'C\u00f3mo se calcula el puntaje de rendimiento, desglosado por categor\u00eda y subcategor\u00eda.', 'Como a pontua\u00e7\u00e3o de desempenho \u00e9 calculada, detalhada por categoria e subcategoria.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontuação')}{it('How the performance score is calculated, broken down by category and subcategory.', 'Cómo se calcula el puntaje de rendimiento, desglosado por categoría y subcategoría.', 'Como a pontuação de desempenho é calculada, detalhada por categoria e subcategoria.')}</div>
             {self._render_subcategory_table("Performance Efficiency")}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Action items', 'Elementos de acci\u00f3n', 'Itens de a\u00e7\u00e3o')}{it('Prioritized performance actions, ranked by score impact.', 'Acciones de rendimiento priorizadas, ordenadas por impacto en el puntaje.', 'A\u00e7\u00f5es de desempenho priorizadas, ordenadas pelo impacto na pontua\u00e7\u00e3o.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-warning);">{bi('Action items', 'Elementos de acción', 'Itens de ação')}{it('Prioritized performance actions, ranked by score impact.', 'Acciones de rendimiento priorizadas, ordenadas por impacto en el puntaje.', 'Ações de desempenho priorizadas, ordenadas pelo impacto na pontuação.')}</div>
             {self._render_actions_for_pillar("Performance Efficiency")}
         </div>"""
 
@@ -4220,31 +4224,31 @@ class DashboardGenerator:
         <div class="security-summary-band">
             <div>
                 <div class="security-eyebrow" style="color: var(--cp-accent);">OPERATIONAL EXCELLENCE</div>
-                <h2>{bi('Observability, tagging, and governance hygiene', 'Observabilidad, etiquetado e higiene de gobernanza', 'Observabilidade, etiquetagem e higiene de governan\u00e7a')}</h2>
-                <p>{bi('Diagnostic settings coverage, tagging compliance, resource locks, and Advisor operational recommendations in one view.', 'Cobertura de configuraci\u00f3n de diagn\u00f3stico, cumplimiento de etiquetado, bloqueos de recursos y recomendaciones operativas de Advisor en una sola vista.', 'Cobertura de configura\u00e7\u00e3o de diagn\u00f3stico, conformidade de etiquetagem, bloqueios de recursos e recomenda\u00e7\u00f5es operacionais do Advisor em uma \u00fanica vis\u00e3o.')}</p>
+                <h2>{bi('Observability, tagging, and governance hygiene', 'Observabilidad, etiquetado e higiene de gobernanza', 'Observabilidade, etiquetagem e higiene de governança')}</h2>
+                <p>{bi('Diagnostic settings coverage, tagging compliance, resource locks, and Advisor operational recommendations in one view.', 'Cobertura de configuración de diagnóstico, cumplimiento de etiquetado, bloqueos de recursos y recomendaciones operativas de Advisor en una sola vista.', 'Cobertura de configuração de diagnóstico, conformidade de etiquetagem, bloqueios de recursos e recomendações operacionais do Advisor em uma única visão.')}</p>
             </div>
             <div class="security-score-mark" style="color: var(--cp-accent);"><span data-score="Operational Excellence" data-score-suffix="/100">{score}/100</span></div>
         </div>
         <div class="security-stats">{stat_html}</div>
 
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Diagnostic settings coverage', 'Cobertura de configuraci\u00f3n de diagn\u00f3stico', 'Cobertura de configura\u00e7\u00e3o de diagn\u00f3stico')}{it('Percentage of resources sending diagnostic logs and metrics to a Log Analytics workspace or storage account.', 'Porcentaje de recursos que env\u00edan registros y m\u00e9tricas de diagn\u00f3stico a un workspace de Log Analytics o cuenta de almacenamiento.', 'Percentual de recursos que enviam logs e m\u00e9tricas de diagn\u00f3stico para um workspace do Log Analytics ou conta de armazenamento.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Diagnostic settings coverage', 'Cobertura de configuración de diagnóstico', 'Cobertura de configuração de diagnóstico')}{it('Percentage of resources sending diagnostic logs and metrics to a Log Analytics workspace or storage account.', 'Porcentaje de recursos que envían registros y métricas de diagnóstico a un workspace de Log Analytics o cuenta de almacenamiento.', 'Percentual de recursos que enviam logs e métricas de diagnóstico para um workspace do Log Analytics ou conta de armazenamento.')}</div>
             {diag_table}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Untagged resources', 'Recursos sin etiquetas', 'Recursos sem tags')}{it('Resources missing required tags, which hinders cost allocation, ownership tracking and automation.', 'Recursos sin las etiquetas requeridas, lo que dificulta la asignaci\u00f3n de costos, el seguimiento de propietarios y la automatizaci\u00f3n.', 'Recursos sem as tags obrigat\u00f3rias, o que dificulta a aloca\u00e7\u00e3o de custos, o rastreamento de propriet\u00e1rios e a automa\u00e7\u00e3o.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Untagged resources', 'Recursos sin etiquetas', 'Recursos sem tags')}{it('Resources missing required tags, which hinders cost allocation, ownership tracking and automation.', 'Recursos sin las etiquetas requeridas, lo que dificulta la asignación de costos, el seguimiento de propietarios y la automatización.', 'Recursos sem as tags obrigatórias, o que dificulta a alocação de custos, o rastreamento de proprietários e a automação.')}</div>
             {tags_table}
         </div>
         <div class="security-two-column">
             <div class="security-panel"><h3>{bi('Resource locks', 'Bloqueos de recursos', 'Bloqueios de recursos')}</h3>{locks_table}</div>
-            <div class="security-panel"><h3>{bi('Advisor operational excellence recommendations', 'Recomendaciones de excelencia operativa de Advisor', 'Recomenda\u00e7\u00f5es de excel\u00eancia operacional do Advisor')}</h3>{recs_table}</div>
+            <div class="security-panel"><h3>{bi('Advisor operational excellence recommendations', 'Recomendaciones de excelencia operativa de Advisor', 'Recomendações de excelência operacional do Advisor')}</h3>{recs_table}</div>
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontua\u00e7\u00e3o')}{it('How the operational excellence score is calculated, broken down by category and subcategory.', 'C\u00f3mo se calcula el puntaje de excelencia operativa, desglosado por categor\u00eda y subcategor\u00eda.', 'Como a pontua\u00e7\u00e3o de excel\u00eancia operacional \u00e9 calculada, detalhada por categoria e subcategoria.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Score breakdown', 'Desglose de puntaje', 'Detalhamento da pontuação')}{it('How the operational excellence score is calculated, broken down by category and subcategory.', 'Cómo se calcula el puntaje de excelencia operativa, desglosado por categoría y subcategoría.', 'Como a pontuação de excelência operacional é calculada, detalhada por categoria e subcategoria.')}</div>
             {self._render_subcategory_table("Operational Excellence")}
         </div>
         <div class="section">
-            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Action items', 'Elementos de acci\u00f3n', 'Itens de a\u00e7\u00e3o')}{it('Prioritized operational excellence actions, ranked by score impact.', 'Acciones de excelencia operativa priorizadas, ordenadas por impacto en el puntaje.', 'A\u00e7\u00f5es de excel\u00eancia operacional priorizadas, ordenadas pelo impacto na pontua\u00e7\u00e3o.')}</div>
+            <div class="section-title" style="border-bottom-color: var(--cp-accent);">{bi('Action items', 'Elementos de acción', 'Itens de ação')}{it('Prioritized operational excellence actions, ranked by score impact.', 'Acciones de excelencia operativa priorizadas, ordenadas por impacto en el puntaje.', 'Ações de excelência operacional priorizadas, ordenadas pelo impacto na pontuação.')}</div>
             {self._render_actions_for_pillar("Operational Excellence")}
         </div>"""
 
@@ -4254,7 +4258,7 @@ class DashboardGenerator:
         previous = self.progress.get("previous")
         if not previous:
             return f"""<div class="progress-banner progress-banner-empty">
-                <span>{bi("This is the first recorded scan for this environment. Future runs will show score trends and resolved items here.", "Este es el primer escaneo registrado para este entorno. Las pr\u00f3ximas ejecuciones mostrar\u00e1n tendencias de puntaje y elementos resueltos aqu\u00ed.", "Este \u00e9 o primeiro scan registrado para este ambiente. As pr\u00f3ximas execu\u00e7\u00f5es mostrar\u00e3o tend\u00eancias de pontua\u00e7\u00e3o e itens resolvidos aqui.")}</span>
+                <span>{bi("This is the first recorded scan for this environment. Future runs will show score trends and resolved items here.", "Este es el primer escaneo registrado para este entorno. Las próximas ejecuciones mostrarán tendencias de puntaje y elementos resueltos aquí.", "Este é o primeiro scan registrado para este ambiente. As próximas execuções mostrarão tendências de pontuação e itens resolvidos aqui.")}</span>
             </div>"""
 
         def delta_badge(delta: Optional[int]) -> str:
@@ -4281,18 +4285,18 @@ class DashboardGenerator:
                 for r in resolved
             )
             resolved_html = f"""<details class="progress-resolved">
-                <summary>{bi(f"{len(resolved)} action item(s) resolved since last scan", f"{len(resolved)} elemento(s) resuelto(s) desde el \u00faltimo escaneo", f"{len(resolved)} item(ns) resolvido(s) desde o \u00faltimo scan")}</summary>
+                <summary>{bi(f"{len(resolved)} action item(s) resolved since last scan", f"{len(resolved)} elemento(s) resuelto(s) desde el último escaneo", f"{len(resolved)} item(ns) resolvido(s) desde o último scan")}</summary>
                 <ul class="progress-resolved-list">{resolved_items}</ul>
             </details>"""
 
         new_html = ""
         if new_count:
-            new_html = f'<span class="progress-new-count">{bi(f"+{new_count} new since last scan", f"+{new_count} nuevos desde el \u00faltimo escaneo", f"+{new_count} novos desde o \u00faltimo scan")}</span>'
+            new_html = f'<span class="progress-new-count">{bi(f"+{new_count} new since last scan", f"+{new_count} nuevos desde el último escaneo", f"+{new_count} novos desde o último scan")}</span>'
 
         return f"""<div class="progress-banner">
             <div class="progress-banner-row">
-                <span class="progress-title">{bi("Since last scan", "Desde el \u00faltimo escaneo", "Desde o \u00faltimo scan")} ({escape(prev_date)})</span>
-                <span class="progress-overall">{bi("Overall score", "Puntaje general", "Pontua\u00e7\u00e3o geral")}: {overall_delta_html}</span>
+                <span class="progress-title">{bi("Since last scan", "Desde el último escaneo", "Desde o último scan")} ({escape(prev_date)})</span>
+                <span class="progress-overall">{bi("Overall score", "Puntaje general", "Pontuação geral")}: {overall_delta_html}</span>
                 {new_html}
             </div>
             <div class="progress-pillar-row">{pillar_chips}</div>
@@ -4331,7 +4335,7 @@ class DashboardGenerator:
                 <div class="breakdown-table-wrap">
                     <table class="subcategory-table">
                         <colgroup><col class="subcat-name-col"><col class="subcat-num-col"><col class="subcat-num-col"><col class="subcat-score-col"></colgroup>
-                        <thead><tr><th>{bi('Subcategory', 'Subcategor\u00eda', 'Subcategoria')}</th><th>{bi('Weight', 'Peso', 'Peso')}</th><th>{bi('Healthy/Total', 'Saludable/Total', 'Saud\u00e1vel/Total')}</th><th>{bi('Score', 'Puntaje', 'Pontua\u00e7\u00e3o')}</th></tr></thead>
+                        <thead><tr><th>{bi('Subcategory', 'Subcategoría', 'Subcategoria')}</th><th>{bi('Weight', 'Peso', 'Peso')}</th><th>{bi('Healthy/Total', 'Saludable/Total', 'Saudável/Total')}</th><th>{bi('Score', 'Puntaje', 'Pontuação')}</th></tr></thead>
                         <tbody>{rows_html}</tbody>
                     </table>
                 </div>
@@ -4359,7 +4363,7 @@ class DashboardGenerator:
                 <p class="breakdown-note">{note}</p>
                 <p class="breakdown-note secure-gap-note" data-pillar-note="Security" hidden></p>
                 <table>
-                    <thead><tr><th>{bi('Finding Category', 'Categor\u00eda de Hallazgo', 'Categoria da Descoberta')}</th><th>{bi('Count', 'Cantidad', 'Quantidade')}</th></tr></thead>
+                    <thead><tr><th>{bi('Finding Category', 'Categoría de Hallazgo', 'Categoria da Descoberta')}</th><th>{bi('Count', 'Cantidad', 'Quantidade')}</th></tr></thead>
                     <tbody>{findings_html}</tbody>
                 </table>
             </div>""")
@@ -4464,12 +4468,12 @@ class DashboardGenerator:
                 for s in all_sub_names
             )
             global_sub_filter_html = f"""<div class="global-sub-filter-bar" id="globalSubFilterBar">
-    <span class="global-sub-filter-label">{bi('Filter by subscription', 'Filtrar por suscripci\u00f3n', 'Filtrar por assinatura')}:</span>
+    <span class="global-sub-filter-label">{bi('Filter by subscription', 'Filtrar por suscripción', 'Filtrar por assinatura')}:</span>
     {global_sub_checks}
     <button type="button" class="cost-pivot-selectall" data-mode="all">{bi("All", "Todas", "Todas")}</button>
     <button type="button" class="cost-pivot-selectall" data-mode="none">{bi("None", "Ninguna", "Nenhuma")}</button>
     <span class="global-sub-filter-count"></span>
-    <span class="global-sub-filter-note">{bi("Filters tables, action items, recommendations, and pillar scores.", "Filtra tablas, elementos de acci\u00f3n, recomendaciones y puntajes por pilar.", "Filtra tabelas, itens de a\u00e7\u00e3o, recomenda\u00e7\u00f5es e pontua\u00e7\u00f5es por pilar.")}</span>
+    <span class="global-sub-filter-note">{bi("Filters tables, action items, recommendations, and pillar scores.", "Filtra tablas, elementos de acción, recomendaciones y puntajes por pilar.", "Filtra tabelas, itens de ação, recomendações e pontuações por pilar.")}</span>
 </div>"""
         else:
             global_sub_filter_html = ""
@@ -5344,7 +5348,7 @@ body.lang-pt .i18n-pt {{ display: inline; }}
 
 <!-- WAF Pillar Scores comparison chart -->
 <div class="section chart-card">
-    <div class="section-title">{bi("WAF Pillar Scores", "Puntajes por Pilar WAF", "Pontuações por Pilar WAF")}{it("Side-by-side comparison of all pillar scores.", "Comparaci\u00f3n lado a lado de los puntajes de todos los pilares.", "Comparação lado a lado das pontuações de todos os pilares.")}</div>
+    <div class="section-title">{bi("WAF Pillar Scores", "Puntajes por Pilar WAF", "Pontuações por Pilar WAF")}{it("Side-by-side comparison of all pillar scores.", "Comparación lado a lado de los puntajes de todos los pilares.", "Comparação lado a lado das pontuações de todos os pilares.")}</div>
     <div class="chart-card-body" style="height:220px;"><canvas id="pillarScoresChart"></canvas></div>
 </div>
 
@@ -5352,26 +5356,26 @@ body.lang-pt .i18n-pt {{ display: inline; }}
 <div class="stats-row">
     <div class="stat-box"><div class="value">{total_subs}</div><div class="label">{bi("Subscriptions", "Suscripciones", "Assinaturas")}</div></div>
     <div class="stat-box"><div class="value">{total_resources:,}</div><div class="label">{bi("Total Resources", "Recursos Totales", "Total de Recursos")}</div></div>
-    <div class="stat-box"><div class="value" id="totalActionsStat">{total_actions}</div><div class="label">{bi("Action Items", "Elementos de Acci\u00f3n", "Itens de Ação")}</div></div>
-    <div class="stat-box"><div class="value" id="criticalActionsStat" style="color:var(--cp-danger);">{critical_actions}</div><div class="label">{bi("Critical/High Priority", "Prioridad Cr\u00edtica/Alta", "Prioridade Crítica/Alta")}</div></div>
+    <div class="stat-box"><div class="value" id="totalActionsStat">{total_actions}</div><div class="label">{bi("Action Items", "Elementos de Acción", "Itens de Ação")}</div></div>
+    <div class="stat-box"><div class="value" id="criticalActionsStat" style="color:var(--cp-danger);">{critical_actions}</div><div class="label">{bi("Critical/High Priority", "Prioridad Crítica/Alta", "Prioridade Crítica/Alta")}</div></div>
 </div>
 
 <!-- Score Methodology -->
 <div class="section">
-    <div class="section-title">{bi("Score Methodology (Microsoft Advisor Score model)", "Metodolog\u00eda de Puntuaci\u00f3n (modelo de Azure Advisor Score)", "Metodologia de Pontuação (modelo do Azure Advisor Score)")}{it("Explains how each pillar score (0-100) is calculated from Advisor recommendation subcategories and weights.", "Explica c\u00f3mo se calcula el puntaje de cada pilar (0-100) a partir de las subcategor\u00edas y pesos de las recomendaciones de Advisor.", "Explica como a pontuação de cada pilar (0-100) é calculada a partir das subcategorias e pesos das recomendações do Advisor.")}</div>
+    <div class="section-title">{bi("Score Methodology (Microsoft Advisor Score model)", "Metodología de Puntuación (modelo de Azure Advisor Score)", "Metodologia de Pontuação (modelo do Azure Advisor Score)")}{it("Explains how each pillar score (0-100) is calculated from Advisor recommendation subcategories and weights.", "Explica cómo se calcula el puntaje de cada pilar (0-100) a partir de las subcategorías y pesos de las recomendaciones de Advisor.", "Explica como a pontuação de cada pilar (0-100) é calculada a partir das subcategorias e pesos das recomendações do Advisor.")}</div>
     <div class="methodology-note">
-        {bi("Pillar scores follow the official", "Los puntajes de cada pilar siguen la f\u00f3rmula oficial de", "As pontuações de cada pilar seguem a fórmula oficial do")} <a href="https://learn.microsoft.com/en-us/azure/advisor/advisor-score#calculation-of-advisor-score" target="_blank">Azure Advisor Score</a>
+        {bi("Pillar scores follow the official", "Los puntajes de cada pilar siguen la fórmula oficial de", "As pontuações de cada pilar seguem a fórmula oficial do")} <a href="https://learn.microsoft.com/en-us/azure/advisor/advisor-score#calculation-of-advisor-score" target="_blank">Azure Advisor Score</a>
         {bi(
             "formulas and subcategory weights instead of an arbitrary point system. Security uses the Microsoft Defender Secure Score directly. "
-            "Reliability, Performance, and Operational Excellence use Microsoft\u2019s published subcategory weights \u2014 recommendations are mapped to "
-            "subcategories via keyword matching (Azure Resource Graph doesn\u2019t expose Advisor\u2019s internal subcategory tag), and the discovered "
+            "Reliability, Performance, and Operational Excellence use Microsoft’s published subcategory weights — recommendations are mapped to "
+            "subcategories via keyword matching (Azure Resource Graph doesn’t expose Advisor’s internal subcategory tag), and the discovered "
             "resource inventory is used as the shared 'total applicable resources' pool. Cost uses a resource-count healthy ratio instead of "
-            "retail-cost weighting, since this toolkit doesn\u2019t call the Azure Retail Prices API.",
-            "y los pesos de subcategor\u00eda en lugar de un sistema de puntos arbitrario. Seguridad usa directamente el Secure Score de Microsoft Defender. "
-            "Confiabilidad, Rendimiento y Excelencia Operativa usan los pesos de subcategor\u00eda publicados por Microsoft: las recomendaciones se "
-            "asignan a subcategor\u00edas mediante coincidencia de palabras clave (Azure Resource Graph no expone la etiqueta interna de subcategor\u00eda de Advisor), "
-            "y el inventario de recursos descubiertos se usa como el conjunto compartido de 'recursos totales aplicables'. Costo usa una proporci\u00f3n de "
-            "recursos saludables en lugar de ponderaci\u00f3n por costo de lista, ya que esta herramienta no llama a la API de precios de Azure.",
+            "retail-cost weighting, since this toolkit doesn’t call the Azure Retail Prices API.",
+            "y los pesos de subcategoría en lugar de un sistema de puntos arbitrario. Seguridad usa directamente el Secure Score de Microsoft Defender. "
+            "Confiabilidad, Rendimiento y Excelencia Operativa usan los pesos de subcategoría publicados por Microsoft: las recomendaciones se "
+            "asignan a subcategorías mediante coincidencia de palabras clave (Azure Resource Graph no expone la etiqueta interna de subcategoría de Advisor), "
+            "y el inventario de recursos descubiertos se usa como el conjunto compartido de 'recursos totales aplicables'. Costo usa una proporción de "
+            "recursos saludables en lugar de ponderación por costo de lista, ya que esta herramienta no llama a la API de precios de Azure.",
             "e os pesos de subcategoria em vez de um sistema de pontos arbitrário. Segurança usa diretamente o Secure Score do Microsoft Defender. "
             "Confiabilidade, Desempenho e Excelência Operacional usam os pesos de subcategoria publicados pela Microsoft — as recomendações são "
             "mapeadas para subcategorias por correspondência de palavras-chave (o Azure Resource Graph não expõe a tag interna de subcategoria do Advisor), "
@@ -5397,18 +5401,18 @@ body.lang-pt .i18n-pt {{ display: inline; }}
         <div class="chart-card" style="flex:1;">
             <div class="section-title" style="font-size:14px;">{bi('Recommendations by Severity', 'Recomendaciones por Severidad', 'Recomendações por Severidade')}</div>
             <div class="chart-card-body" style="height:180px;">
-                {f'<canvas id="actionSeverityChart"></canvas>' if severity_present else f'<p class="empty-state">{bi_empty("No action items found.", "No se encontraron elementos de acci\u00f3n.")}</p>'}
+                {f'<canvas id="actionSeverityChart"></canvas>' if severity_present else f'<p class="empty-state">{bi_empty("No action items found.", "No se encontraron elementos de acción.")}</p>'}
             </div>
         </div>
         <div class="chart-card" style="flex:1;">
             <div class="section-title" style="font-size:14px;">{bi('Recommendations by WAF Pillar', 'Recomendaciones por Pilar WAF', 'Recomendações por Pilar WAF')}</div>
             <div class="chart-card-body" style="height:180px;">
-                {f'<canvas id="actionByPillarChart"></canvas>' if pillars_with_actions else f'<p class="empty-state">{bi_empty("No action items found.", "No se encontraron elementos de acci\u00f3n.")}</p>'}
+                {f'<canvas id="actionByPillarChart"></canvas>' if pillars_with_actions else f'<p class="empty-state">{bi_empty("No action items found.", "No se encontraron elementos de acción.")}</p>'}
             </div>
         </div>
     </div>
     <div class="section-title-row">
-        <div class="section-title" style="border-bottom:none; padding-bottom:0; margin-bottom:0;">{bi('Action Items', 'Elementos de Acci\u00f3n', 'Itens de Ação')} (<span id="actionItemsCount">{total_actions}</span>){it('Consolidated, prioritized list of action items across all pillars - add, resolve, or dismiss items directly from here.', 'Lista consolidada y priorizada de elementos de acci\u00f3n de todos los pilares: agrega, resuelve o descarta elementos directamente aqu\u00ed.', 'Lista consolidada e priorizada de itens de ação de todos os pilares - adicione, resolva ou descarte itens diretamente aqui.')}</div>
+        <div class="section-title" style="border-bottom:none; padding-bottom:0; margin-bottom:0;">{bi('Action Items', 'Elementos de Acción', 'Itens de Ação')} (<span id="actionItemsCount">{total_actions}</span>){it('Consolidated, prioritized list of action items across all pillars - add, resolve, or dismiss items directly from here.', 'Lista consolidada y priorizada de elementos de acción de todos los pilares: agrega, resuelve o descarta elementos directamente aquí.', 'Lista consolidada e priorizada de itens de ação de todos os pilares - adicione, resolva ou descarte itens diretamente aqui.')}</div>
         <div class="action-toolbar">
             <button id="addActionBtn" class="btn-add-action" type="button">+ {bi('Add action item', 'Agregar elemento', 'Adicionar item')}</button>
             <button id="toggleDismissedBtn" class="btn-link" type="button"
@@ -5421,7 +5425,7 @@ body.lang-pt .i18n-pt {{ display: inline; }}
     <div id="severityFilterBar" class="severity-filter-bar">
         <span class="severity-filter-label">{bi('Filter by severity:', 'Filtrar por severidad:', 'Filtrar por severidade:')}</span>
         <button type="button" class="severity-chip is-active" data-severity="all">{bi('All', 'Todos', 'Todos')}</button>
-        <button type="button" class="severity-chip" data-severity="critical" style="--chip-color: var(--cp-critical);">{bi('Critical', 'Cr\u00edtico', 'Crítico')}</button>
+        <button type="button" class="severity-chip" data-severity="critical" style="--chip-color: var(--cp-critical);">{bi('Critical', 'Crítico', 'Crítico')}</button>
         <button type="button" class="severity-chip" data-severity="high" style="--chip-color: var(--cp-danger);">{bi('High', 'Alto', 'Alto')}</button>
         <button type="button" class="severity-chip" data-severity="medium" style="--chip-color: var(--cp-warning);">{bi('Medium', 'Medio', 'Médio')}</button>
         <button type="button" class="severity-chip" data-severity="low" style="--chip-color: var(--cp-link);">{bi('Low', 'Bajo', 'Baixo')}</button>
@@ -5429,11 +5433,11 @@ body.lang-pt .i18n-pt {{ display: inline; }}
     </div>
     <div id="addActionForm" class="action-form">
         <div class="action-form-field full">
-            <label>{bi('Title', 'T\u00edtulo', 'Título')}</label>
+            <label>{bi('Title', 'Título', 'Título')}</label>
             <input type="text" id="newActionTitle" placeholder="e.g. Rotate storage account access keys">
         </div>
         <div class="action-form-field full">
-            <label>{bi('Description', 'Descripci\u00f3n', 'Descrição')}</label>
+            <label>{bi('Description', 'Descripción', 'Descrição')}</label>
             <textarea id="newActionDesc" rows="2"></textarea>
         </div>
         <div class="action-form-field">
@@ -5477,7 +5481,7 @@ body.lang-pt .i18n-pt {{ display: inline; }}
         <h3>{bi("Top Resource Types", "Principales Tipos de Recursos", "Principais Tipos de Recursos")}</h3>
         {resource_types_chart}
         <table>
-            <thead><tr><th>{bi("Resource Type", "Tipo de Recurso", "Tipo de Recurso")}</th><th>{bi("Location", "Ubicaci\u00f3n", "Localização")}</th><th>{bi("Count", "Cantidad", "Quantidade")}</th></tr></thead>
+            <thead><tr><th>{bi("Resource Type", "Tipo de Recurso", "Tipo de Recurso")}</th><th>{bi("Location", "Ubicación", "Localização")}</th><th>{bi("Count", "Cantidad", "Quantidade")}</th></tr></thead>
             <tbody>{resource_rows}</tbody>
         </table>
     </div>
@@ -5485,7 +5489,7 @@ body.lang-pt .i18n-pt {{ display: inline; }}
         <h3>{bi("Advisor Summary", "Resumen de Advisor", "Resumo do Advisor")}</h3>
         {advisor_summary_chart}
         <table>
-            <thead><tr><th>{bi("Category", "Categor\u00eda", "Categoria")}</th><th>{bi("Impact", "Impacto", "Impacto")}</th><th>{bi("Count", "Cantidad", "Quantidade")}</th></tr></thead>
+            <thead><tr><th>{bi("Category", "Categoría", "Categoria")}</th><th>{bi("Impact", "Impacto", "Impacto")}</th><th>{bi("Count", "Cantidad", "Quantidade")}</th></tr></thead>
             <tbody>{advisor_rows}</tbody>
         </table>
     </div>
@@ -5519,7 +5523,7 @@ body.lang-pt .i18n-pt {{ display: inline; }}
 <!-- Footer -->
 <div class="footer">
     {bi("Azure Well-Architected Framework Discovery Report | Generated by Azure Governance Discovery Toolkit", "Informe de Descubrimiento Azure Well-Architected Framework | Generado por Azure Governance Discovery Toolkit", "Relatório de Descoberta Azure Well-Architected Framework | Gerado pelo Azure Governance Discovery Toolkit")}<br>
-    {bi("This report consolidates findings from Resource Discovery, Azure Advisor, Metrics Analysis, and Governance Visualization.", "Este informe consolida los hallazgos de Resource Discovery, Azure Advisor, An\u00e1lisis de M\u00e9tricas y Visualizaci\u00f3n de Gobernanza.", "Este relatório consolida os achados do Resource Discovery, Azure Advisor, Análise de Métricas e Visualização de Governança.")}
+    {bi("This report consolidates findings from Resource Discovery, Azure Advisor, Metrics Analysis, and Governance Visualization.", "Este informe consolida los hallazgos de Resource Discovery, Azure Advisor, Análisis de Métricas y Visualización de Gobernanza.", "Este relatório consolida os achados do Resource Discovery, Azure Advisor, Análise de Métricas e Visualização de Governança.")}
 </div>
 
 </div>

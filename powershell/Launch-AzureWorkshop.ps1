@@ -29,6 +29,10 @@
     Archive an existing output folder (rename with a timestamp suffix) instead of
     deleting it before the run.
 
+.PARAMETER NonInteractive
+    Print prerequisite results without confirmation dialogs. Required checks still block
+    the assessment. Use SubscriptionIds to avoid the subscription picker as well.
+
 .PARAMETER SubscriptionIds
     Comma-separated subscription GUIDs to scan, instead of every enabled subscription in
     the tenant. If omitted in an interactive session, a picker is shown; you must select
@@ -52,8 +56,7 @@ param(
     # By default each run wipes the previous output folder. Pass -KeepPrevious to
     # archive it (renamed with a timestamp suffix) instead of deleting it.
     [switch]$KeepPrevious,
-    # Skip the interactive Microsoft Graph sign-in for Defender XDR incidents/alerts
-    # during the Security phase (keeps Defender for Cloud CSPM + Endpoint data).
+    # Skip Graph sign-in and security/identity collection (keeps Cloud + Endpoint data).
     [switch]$SkipGraphSecurity,
     # Every run always shows the account picker (WAM SSO, so cached accounts are one click).
     # Pass this to additionally disable WAM for the run and force a full interactive sign-in
@@ -61,7 +64,8 @@ param(
     [switch]$ForceAccountSelection,
     # Comma-separated subscription GUIDs to scope the run to. Omit to get an interactive
     # picker (or, when non-interactive, every enabled subscription - unchanged default).
-    [string]$SubscriptionIds
+    [string]$SubscriptionIds,
+    [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Continue'
@@ -91,28 +95,7 @@ if ($OutputDir -match '(?i)[\\/]OneDrive(?: - [^\\/]+)?[\\/]') {
     Write-Warning "OneDrive may automatically encrypt generated workbooks while they are being written. If dashboard inputs come back unreadable, pause OneDrive sync for this folder during the run or re-run with -OutputDir pointing outside OneDrive."
 }
 
-if (Test-Path $OutputDir) {
-    if ($KeepPrevious) {
-        $archived = "$OutputDir" + "_" + (Get-Date -Format "yyyyMMdd_HHmmss")
-        Write-Host "Archiving previous run to $archived" -ForegroundColor Yellow
-        Rename-Item -Path $OutputDir -NewName (Split-Path $archived -Leaf)
-    } else {
-        Write-Host "Removing previous run at $OutputDir ..." -ForegroundColor Yellow
-        Remove-Item -Path $OutputDir -Recurse -Force
-    }
-}
-
-New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/01_Discovery" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/02_Advisor" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/03_Metrics" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/04_Governance" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/05_Security" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/06_Checklists" -Force | Out-Null
-New-Item -ItemType Directory -Path "$OutputDir/07_Dashboard" -Force | Out-Null
-
-# --- Ensure modules ---
-Write-Host "Checking prerequisites..." -ForegroundColor Yellow
+. (Join-Path $scriptDir 'Workshop.Preflight.ps1')
 
 $requiredModules = @(
     'Az.Accounts',
@@ -122,46 +105,22 @@ $requiredModules = @(
     'ImportExcel'
 )
 
+Show-WorkshopPreflight -Title 'Azure Workshop - Local prerequisites (1/2)' -NonInteractive:$NonInteractive -GetChecks {
+    Get-WorkshopLocalChecks -Python (Resolve-PythonCommand) -RequiredModules $requiredModules
+}
+
 foreach ($mod in $requiredModules) {
     if (-not (Get-Module -ListAvailable -Name $mod)) {
         Write-Host "  Installing $mod..." -ForegroundColor DarkYellow
-        Install-Module -Name $mod -Scope CurrentUser -Force -AllowClobber -SkipPublisherCheck
+        Install-Module -Name $mod -Scope CurrentUser -Force -AllowClobber -SkipPublisherCheck -ErrorAction Stop
     }
+    Import-Module $mod -ErrorAction Stop
 }
 
-Import-Module Az.Accounts -ErrorAction Stop
-Import-Module Az.Resources -ErrorAction Stop
-Import-Module Az.ResourceGraph -ErrorAction Stop
-Import-Module Az.Monitor -ErrorAction SilentlyContinue
-Import-Module ImportExcel -ErrorAction Stop
-
-# Get-AzDiagnosticSetting emits repeated advance notices for Az.Monitor output-model
-# changes even though this toolkit only reads its stable destination properties.
 try {
     Update-AzConfig -DisplayBreakingChangeWarning $false -AppliesTo Az.Monitor -Scope Process -ErrorAction Stop | Out-Null
 } catch {
     Write-Warning "Could not suppress Az.Monitor future breaking-change notices for this run: $($_.Exception.Message)"
-}
-
-# Ensure Python + openpyxl for the dashboard agent
-# `Get-Command` alone isn't enough: on Windows, `python`/`python3` can resolve to the
-# Microsoft Store app-execution-alias stub, which "exists" in PATH but exits 9009 without
-# running anything. Validate each candidate actually executes before trusting it.
-function Resolve-PythonCommand {
-    foreach ($candidate in @(
-        @{ Cmd = "py"; Args = @("-3") },
-        @{ Cmd = "python3"; Args = @() },
-        @{ Cmd = "python"; Args = @() }
-    )) {
-        if (-not (Get-Command $candidate.Cmd -ErrorAction SilentlyContinue)) { continue }
-        try {
-            $out = & $candidate.Cmd @($candidate.Args) --version 2>&1
-            if ($LASTEXITCODE -eq 0 -and ($out -join ' ') -notmatch 'was not found') {
-                return $candidate
-            }
-        } catch { }
-    }
-    return $null
 }
 
 $python = Resolve-PythonCommand
@@ -173,19 +132,28 @@ if ($pythonCmd) {
     & $pythonCmd @pythonArgs -c "import openpyxl" 2>$null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "  Installing openpyxl..." -ForegroundColor DarkYellow
-        & $pythonCmd @pythonArgs -m pip install openpyxl --quiet --user 2>$null
+        & $pythonCmd @pythonArgs -m pip install openpyxl --user
+        if ($LASTEXITCODE -ne 0) { throw 'openpyxl installation failed. Assessment not started.' }
+        & $pythonCmd @pythonArgs -c "import openpyxl"
+        if ($LASTEXITCODE -ne 0) { throw 'openpyxl cannot be imported after installation. Assessment not started.' }
     }
 } else {
-    Write-Host "  Python not found - dashboard generation will be skipped" -ForegroundColor DarkYellow
+    throw 'Python 3.9+ is required. Assessment not started.'
 }
 
-Write-Host "  All prerequisites satisfied.`n" -ForegroundColor Green
+Write-Host "  Local prerequisites satisfied.`n" -ForegroundColor Green
 
 # Prefers the WAM broker (Windows Hello/Conditional Access support); falls back to device-code login if the broker fails.
 # -ForceAccountSelection disables WAM (process scope only, doesn't touch the saved user preference) so
 # WAM's silent single-cached-account SSO is bypassed and the full account-picker sign-in page is shown.
 function Connect-AzAccountWithWamFallback {
     param([switch]$ForceAccountSelection)
+
+    # Keep the workshop multi-select picker as the only subscription-selection UI.
+    $azConfig = Get-Command Update-AzConfig -ErrorAction Stop
+    if ($azConfig.Parameters.ContainsKey('LoginExperienceV2')) {
+        Update-AzConfig -LoginExperienceV2 Off -Scope Process -ErrorAction Stop | Out-Null
+    }
 
     if ($ForceAccountSelection) {
         # Hard reset: also disable WAM so even the picker's cached tokens are bypassed and a
@@ -527,7 +495,7 @@ function Select-WorkshopSubscriptions {
         return $matched
     }
 
-    if (-not [Environment]::UserInteractive) { return $AllSubscriptions }
+    if ($NonInteractive -or -not [Environment]::UserInteractive) { return $AllSubscriptions }
 
     $guiAvailable = $true
     try {
@@ -564,6 +532,25 @@ function Select-WorkshopSubscriptions {
 $assessmentSubscriptions = @(Select-WorkshopSubscriptions -AllSubscriptions $allEnabledSubscriptions -RequestedIds $SubscriptionIds)
 $env:AZWORKSHOP_SUBSCRIPTION_IDS = ($assessmentSubscriptions.Id -join ',')
 
+Show-WorkshopPreflight -Title 'Azure Workshop - Permissions (2/2)' -NonInteractive:$NonInteractive -GetChecks {
+    Get-WorkshopAccessChecks -Subscriptions $assessmentSubscriptions -TenantId $context.Tenant.Id `
+        -SkipGraphSecurity:$SkipGraphSecurity -SkipFinOps:$SkipFinOps
+}
+
+if (Test-Path $OutputDir) {
+    if ($KeepPrevious) {
+        $archived = "$OutputDir" + "_" + (Get-Date -Format "yyyyMMdd_HHmmss")
+        Write-Host "Archiving previous run to $archived" -ForegroundColor Yellow
+        Rename-Item -Path $OutputDir -NewName (Split-Path $archived -Leaf) -ErrorAction Stop
+    } else {
+        Write-Host "Removing previous run at $OutputDir ..." -ForegroundColor Yellow
+        Remove-Item -Path $OutputDir -Recurse -Force -ErrorAction Stop
+    }
+}
+foreach ($folder in @('', '01_Discovery', '02_Advisor', '03_Metrics', '04_Governance', '05_Security', '06_Checklists', '07_Dashboard')) {
+    New-Item -ItemType Directory -Path (Join-Path $OutputDir $folder) -Force -ErrorAction Stop | Out-Null
+}
+
 Write-Host "Azure WAF/CAF Workshop - Discovery Launcher" -ForegroundColor Cyan
 Write-Host "Tenant:  $($context.Tenant.Id)" -ForegroundColor Cyan
 Write-Host "Account: $($context.Account.Id)" -ForegroundColor Cyan
@@ -571,68 +558,29 @@ Write-Host "Scope:   $($assessmentSubscriptions.Count) enabled subscription(s)" 
 Write-Host "Output:  $OutputDir`n" -ForegroundColor Cyan
 
 $startTime = Get-Date
+. (Join-Path $scriptDir 'Workshop.Reporting.ps1')
+$phaseResults = [System.Collections.Generic.List[object]]::new()
 
-# Re-runs a phase script and validates its newest .xlsx isn't OneDrive-encrypted (OLE header),
-# retrying a few times since the encryption/decryption race is timing-dependent.
-function Invoke-PhaseWithValidation {
-    param(
-        [string]$Name,
-        [string]$ScriptPath,
-        [string]$OutputFolder,
-        [int]$MaxAttempts = 3,
-        [switch]$RequireWorkbook,
-        [hashtable]$ScriptArgs = @{}
-    )
-    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        try {
-            & $ScriptPath @ScriptArgs *>&1 | ForEach-Object { Write-Host $_ }
-        } catch {
-            Write-Host "  $Name error: $($_.Exception.Message)" -ForegroundColor Yellow
-        }
-
-        $xlsx = Get-ChildItem -Path $OutputFolder -Filter *.xlsx -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if (-not $xlsx) {
-            if (-not $RequireWorkbook) { return }
-            if ($attempt -lt $MaxAttempts) {
-                Write-Host "  ! $Name did not produce an Excel workbook (attempt $attempt/$MaxAttempts). Retrying..." -ForegroundColor DarkYellow
-                continue
-            }
-            throw "$Name failed to produce a required Excel workbook in $OutputFolder."
-        }
-
-        $header = [byte[]]::new(4)
-        $stream = [System.IO.File]::OpenRead($xlsx.FullName)
-        try { [void]$stream.Read($header, 0, 4) } finally { $stream.Close() }
-        $isValidZip = ($header[0] -eq 0x50 -and $header[1] -eq 0x4B)
-
-        if ($isValidZip) { return }
-
-        if ($attempt -lt $MaxAttempts) {
-            Write-Host "  ! $Name workbook looks OneDrive-encrypted (attempt $attempt/$MaxAttempts). Retrying..." -ForegroundColor DarkYellow
-            Start-Sleep -Seconds 5
-        } else {
-            Write-Host "  ! $Name workbook still invalid after $MaxAttempts attempts (OneDrive sync). Dashboard will treat this phase as unavailable." -ForegroundColor Yellow
-        }
-    }
-}
-
+try {
 # === PHASE 1: Resource Discovery ===
 Write-Host " PHASE 1/7: Resource Discovery" -ForegroundColor Cyan
 $env:AZWORKSHOP_OUTPUT = "$OutputDir/01_Discovery"
-Invoke-PhaseWithValidation -Name "Discovery" -ScriptPath "$scriptDir/Invoke-AzureDiscovery-CloudShell.ps1" -OutputFolder "$OutputDir/01_Discovery"
+$phaseResults.Add((Invoke-PhaseWithValidation -Name "Discovery" -ScriptPath "$scriptDir/Invoke-AzureDiscovery-CloudShell.ps1" -OutputFolder "$OutputDir/01_Discovery" -WorkbookPattern 'AzureDiscovery_*.xlsx'))
 
 # === PHASE 2: Advisor Recommendations ===
 Write-Host "`n PHASE 2/7: Advisor Recommendations" -ForegroundColor Cyan
 $env:AZWORKSHOP_OUTPUT = "$OutputDir/02_Advisor"
-Invoke-PhaseWithValidation -Name "Advisor" -ScriptPath "$scriptDir/Invoke-AzureAdvisor-CloudShell.ps1" -OutputFolder "$OutputDir/02_Advisor"
+$phaseResults.Add((Invoke-PhaseWithValidation -Name "Advisor" -ScriptPath "$scriptDir/Invoke-AzureAdvisor-CloudShell.ps1" -OutputFolder "$OutputDir/02_Advisor" -WorkbookPattern 'AzureAdvisor_*.xlsx'))
 
 # === PHASE 2b: FinOps Extended (actual cost, reservation utilization, extra recs) ===
 if (-not $SkipFinOps) {
     Write-Host "`n PHASE 2b: FinOps Extended Export" -ForegroundColor Cyan
     $env:AZWORKSHOP_OUTPUT = "$OutputDir/02_Advisor"
-    Invoke-PhaseWithValidation -Name "FinOps" -ScriptPath "$scriptDir/Invoke-AzureFinOps-CloudShell.ps1" -OutputFolder "$OutputDir/02_Advisor"
+    $phaseResults.Add((Invoke-PhaseWithValidation -Name "FinOps" -ScriptPath "$scriptDir/Invoke-AzureFinOps-CloudShell.ps1" -OutputFolder "$OutputDir/02_Advisor" -WorkbookPattern 'AzureFinOps_*.xlsx'))
 } else {
+    $skipped = New-WorkshopPhaseResult 'FinOps' 'Skipped'
+    Add-WorkshopIssue $skipped 'Skipped' 'Parameter' '-SkipFinOps'
+    $phaseResults.Add($skipped)
     Write-Host "`n PHASE 2b: FinOps Extended Export - SKIPPED" -ForegroundColor DarkYellow
 }
 
@@ -640,60 +588,79 @@ if (-not $SkipFinOps) {
 if (-not $SkipMetrics) {
     Write-Host "`n PHASE 3/7: Metrics & Right-Sizing (this takes longer)" -ForegroundColor Cyan
     $env:AZWORKSHOP_OUTPUT = "$OutputDir/03_Metrics"
-    Invoke-PhaseWithValidation -Name "Metrics" -ScriptPath "$scriptDir/Invoke-AzureMetrics-CloudShell.ps1" -OutputFolder "$OutputDir/03_Metrics"
+    $phaseResults.Add((Invoke-PhaseWithValidation -Name "Metrics" -ScriptPath "$scriptDir/Invoke-AzureMetrics-CloudShell.ps1" -OutputFolder "$OutputDir/03_Metrics" -WorkbookPattern 'AzureMetrics_*.xlsx'))
 } else {
+    $skipped = New-WorkshopPhaseResult 'Metrics' 'Skipped'
+    Add-WorkshopIssue $skipped 'Skipped' 'Parameter' '-SkipMetrics'
+    $phaseResults.Add($skipped)
     Write-Host "`n PHASE 3/7: Metrics - SKIPPED" -ForegroundColor DarkYellow
 }
 
 # === PHASE 4: Governance Visualization ===
 Write-Host "`n PHASE 4/7: Governance Visualization" -ForegroundColor Cyan
 $env:AZWORKSHOP_OUTPUT = "$OutputDir/04_Governance"
-Invoke-PhaseWithValidation -Name "Governance" -ScriptPath "$scriptDir/Invoke-AzureGovernanceViz-CloudShell.ps1" -OutputFolder "$OutputDir/04_Governance"
+$phaseResults.Add((Invoke-PhaseWithValidation -Name "Governance" -ScriptPath "$scriptDir/Invoke-AzureGovernanceViz-CloudShell.ps1" -OutputFolder "$OutputDir/04_Governance" -WorkbookPattern 'AzureGovernance.xlsx'))
 
 # === PHASE 5: Security Assessment ===
 Write-Host "`n PHASE 5/7: Security Assessment" -ForegroundColor Cyan
 $env:AZWORKSHOP_OUTPUT = "$OutputDir/05_Security"
 $securityArgs = if ($SkipGraphSecurity) { @{ SkipGraphSecurity = $true } } else { @{} }
-Invoke-PhaseWithValidation -Name "Security" -ScriptPath "$scriptDir/Invoke-AzureSecurity-CloudShell.ps1" -OutputFolder "$OutputDir/05_Security" -RequireWorkbook -ScriptArgs $securityArgs
+$phaseResults.Add((Invoke-PhaseWithValidation -Name "Security" -ScriptPath "$scriptDir/Invoke-AzureSecurity-CloudShell.ps1" -OutputFolder "$OutputDir/05_Security" -WorkbookPattern 'AzureSecurity_*.xlsx' -ScriptArgs $securityArgs))
 
 # === PHASE 6: Review Checklists (Azure/review-checklists ARG compliance) ===
 Write-Host "`n PHASE 6/7: Review Checklists (community WAF checks)" -ForegroundColor Cyan
 $env:AZWORKSHOP_OUTPUT = "$OutputDir/06_Checklists"
-Invoke-PhaseWithValidation -Name "Checklists" -ScriptPath "$scriptDir/Invoke-AzureChecklists-CloudShell.ps1" -OutputFolder "$OutputDir/06_Checklists"
+$phaseResults.Add((Invoke-PhaseWithValidation -Name "Checklists" -ScriptPath "$scriptDir/Invoke-AzureChecklists-CloudShell.ps1" -OutputFolder "$OutputDir/06_Checklists" -WorkbookPattern 'AzureChecklists_*.xlsx'))
 
 # === PHASE 7: Consolidated Dashboard ===
 Write-Host "`n PHASE 7/7: Generating Consolidated Dashboard" -ForegroundColor Cyan
+$dashboardResult = New-WorkshopPhaseResult 'Dashboard'
+$phaseResults.Add($dashboardResult)
 if ($pythonCmd) {
     try {
-        & $pythonCmd @pythonArgs (Join-Path $repoRoot "generate-dashboard.py") $OutputDir *>&1 | ForEach-Object { Write-Host $_ }
+        & $pythonCmd @pythonArgs (Join-Path $repoRoot "generate-dashboard.py") $OutputDir *>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                Add-WorkshopIssue $dashboardResult 'Error' 'Python' $_.ToString()
+            } elseif ($_ -is [System.Management.Automation.WarningRecord] -or $_.ToString() -match '^\s*⚠') {
+                Add-WorkshopIssue $dashboardResult 'Warning' 'Generator' $_.ToString()
+            }
+            Write-Host $_
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "Dashboard generator exited with code $LASTEXITCODE"
         }
+        if (-not (Test-Path -LiteralPath (Join-Path $OutputDir '07_Dashboard/WAF_Dashboard.html') -PathType Leaf)) {
+            throw 'Dashboard generator did not produce WAF_Dashboard.html.'
+        }
         Write-Host "  Dashboard generated in $OutputDir/07_Dashboard/" -ForegroundColor Green
     } catch {
+        $dashboardResult.Status = 'Failed'
+        Add-WorkshopIssue $dashboardResult 'Error' 'Generator' $_.Exception.Message
         Write-Host "  Dashboard generation failed: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 } else {
+    $dashboardResult.Status = 'Failed'
+    Add-WorkshopIssue $dashboardResult 'MissingData' 'Python' 'Python is unavailable; dashboard was not generated.'
     Write-Host "  Python not available. Run manually: python3 generate-dashboard.py `"$OutputDir`"" -ForegroundColor Yellow
 }
 
+} catch {
+    $failure = New-WorkshopPhaseResult 'Launcher' 'Failed'
+    Add-WorkshopIssue $failure 'Error' 'Orchestration' $_.Exception.Message
+    $phaseResults.Add($failure)
+    Write-Warning "Assessment interrupted: $($_.Exception.Message)"
+} finally {
 # Clean up env var
 Remove-Item Env:\AZWORKSHOP_OUTPUT -ErrorAction SilentlyContinue
 Remove-Item Env:\AZWORKSHOP_SUBSCRIPTION_IDS -ErrorAction SilentlyContinue
 
-# === SUMMARY ===
-$elapsed = (Get-Date) - $startTime
-Write-Host "`nALL PHASES COMPLETE" -ForegroundColor Green
-Write-Host "Duration: $([math]::Round($elapsed.TotalMinutes, 1)) minutes" -ForegroundColor Green
-Write-Host "Subscriptions analyzed ($($assessmentSubscriptions.Count)):" -ForegroundColor Green
-foreach ($sub in $assessmentSubscriptions) {
-    Write-Host "  - $($sub.Name) ($($sub.Id))" -ForegroundColor White
+    foreach ($name in @('Discovery', 'Advisor', 'FinOps', 'Metrics', 'Governance', 'Security', 'Checklists', 'Dashboard')) {
+        if ($name -notin $phaseResults.Phase) {
+            $notRun = New-WorkshopPhaseResult $name 'NotRun'
+            Add-WorkshopIssue $notRun 'MissingData' 'Launcher' 'Phase was not reached because the assessment was interrupted.'
+            $phaseResults.Add($notRun)
+        }
+    }
+    Write-WorkshopSummary -Results $phaseResults.ToArray() -OutputDir $OutputDir -StartTime $startTime -Subscriptions $assessmentSubscriptions
 }
-Write-Host "Output:   $OutputDir" -ForegroundColor Green
-Write-Host "  01_Discovery/    - Resource inventory (Excel)" -ForegroundColor White
-Write-Host "  02_Advisor/      - Advisor recommendations (Excel)" -ForegroundColor White
-Write-Host "  03_Metrics/      - Right-sizing analysis (Excel)" -ForegroundColor White
-Write-Host "  04_Governance/   - Governance data export (Excel)" -ForegroundColor White
-Write-Host "  05_Security/     - Security posture and operations (Excel)" -ForegroundColor White
-Write-Host "  06_Checklists/   - Azure/review-checklists ARG compliance (Excel)" -ForegroundColor White
-Write-Host "  07_Dashboard/    - Consolidated dashboard (HTML)" -ForegroundColor White
+if (@($phaseResults | Where-Object Status -eq 'Failed').Count -gt 0) { exit 1 }

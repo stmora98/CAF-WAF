@@ -141,6 +141,7 @@ function Invoke-SearchAzGraphWithRetry {
 function Invoke-AzureResourceGraphQuery {
     param([string]$Query)
 
+    if ($graphBatch -and $graphBatch.ContainsKey($Query)) { return Get-WorkshopCachedRows $graphBatch $Query }
     $allRows = [System.Collections.Generic.List[object]]::new()
     $skipToken = $null
     do {
@@ -205,6 +206,11 @@ SecurityResources
 '@
     }
 
+    $graphBatch = @{}
+    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+        . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+        $graphBatch = Invoke-WorkshopGraphBatch -Queries @($queries.Values) -SubscriptionIds $subscriptionIds -MaxAttempts 5 -MaxDelay 30
+    }
     $totalRecords = 0
     $failedQueries = [System.Collections.Generic.List[string]]::new()
     foreach ($entry in $queries.GetEnumerator()) {

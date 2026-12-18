@@ -12,8 +12,8 @@ bootstrap.ensure_dependencies()
 import json
 from datetime import datetime, timedelta, timezone
 
-from common.argquery import run_query
-from common.auth import get_credential, resolve_subscription_ids
+from common.auth import get_credential
+from collection_io import collection_phase, ordered_map, prefetch, resolve_subscription_ids, run_query
 from common.excelio import add_sheet, make_output_path, new_workbook, save
 from common.httpretry import get_bearer_token, paged_get, request_with_retry
 
@@ -101,9 +101,17 @@ class SecurityExport:
     def collect_posture(self):
         total_records = 0
         failed = []
-        for name, query in POSTURE_QUERIES.items():
+        def collect(item):
+            name, query = item
             try:
-                rows = run_query(self.credential, self.subscription_ids, query)
+                return name, run_query(self.credential, self.subscription_ids, query), None
+            except Exception as exc:
+                return name, [], exc
+
+        for name, rows, error in ordered_map(collect, POSTURE_QUERIES.items()):
+            try:
+                if error:
+                    raise error
                 total_records += len(rows)
                 self.write_sheet(name, rows)
             except Exception as exc:
@@ -139,8 +147,11 @@ class SecurityExport:
 
         incident_url = (f"https://graph.microsoft.com/v1.0/security/incidents?$top=100"
                          f"&$filter=lastUpdateDateTime ge {since}")
+        alert_url = (f"https://graph.microsoft.com/v1.0/security/alerts_v2?$top=100"
+                     f"&$filter=lastUpdateDateTime ge {since}")
+        pages = prefetch(self.credential, lambda url: paged_get(url, headers), [incident_url, alert_url])
         try:
-            raw = paged_get(incident_url, headers)
+            raw = pages[incident_url].result()
             incidents = [{
                 "IncidentId": i.get("id"), "DisplayName": i.get("displayName"), "Status": i.get("status"),
                 "Severity": i.get("severity"), "Classification": i.get("classification"),
@@ -161,10 +172,8 @@ class SecurityExport:
             self.write_sheet("Incidents", [], empty_message=f"Incident collection failed: {exc}")
             print(f"WARNING: Incident collection failed: {exc}")
 
-        alert_url = (f"https://graph.microsoft.com/v1.0/security/alerts_v2?$top=100"
-                     f"&$filter=lastUpdateDateTime ge {since}")
         try:
-            raw = paged_get(alert_url, headers)
+            raw = pages[alert_url].result()
             alerts = [{
                 "AlertId": a.get("id"), "IncidentId": a.get("incidentId"), "Title": a.get("title"),
                 "Status": a.get("status"), "Severity": a.get("severity"), "Classification": a.get("classification"),
@@ -230,23 +239,24 @@ class SecurityExport:
                         "ExploitInKit": r.get("exploitInKit"), "ExploitTypes": _cell_value(r.get("exploitTypes"))}),
         ]
 
+        def collect_endpoint(url):
+            raw_rows, next_link, truncated = [], url, False
+            while next_link:
+                resp = request_with_retry("GET", next_link, headers=headers, timeout=120)
+                payload = resp.json()
+                page_rows = payload.get("value", [])
+                remaining = max(0, max_records - len(raw_rows))
+                raw_rows.extend(page_rows[:remaining])
+                next_link = payload.get("@odata.nextLink")
+                if len(page_rows) > remaining or (len(raw_rows) >= max_records and next_link):
+                    truncated = True
+                    break
+            return raw_rows, truncated
+
+        pages = prefetch(self.credential, collect_endpoint, [item[2] for item in collections])
         for source, sheet, url, permission, mapper in collections:
             try:
-                raw_rows = []
-                next_link = url
-                truncated = False
-                while next_link:
-                    resp = request_with_retry("GET", next_link, headers=headers, timeout=120)
-                    payload = resp.json()
-                    for row in payload.get("value", []):
-                        if len(raw_rows) >= max_records:
-                            truncated = True
-                            break
-                        raw_rows.append(row)
-                    next_link = payload.get("@odata.nextLink") if len(raw_rows) < max_records else None
-                    if len(raw_rows) >= max_records and next_link:
-                        truncated = True
-                        break
+                raw_rows, truncated = pages[url].result()
                 mapped = [mapper(r) for r in raw_rows]
                 self.write_sheet(sheet, mapped)
                 status = "Partial" if truncated else ("Available" if mapped else "NoData")
@@ -276,8 +286,11 @@ class SecurityExport:
 
         app_url = ("https://graph.microsoft.com/v1.0/applications?"
                    "$select=id,appId,displayName,passwordCredentials,keyCredentials&$top=999")
+        guest_url = ("https://graph.microsoft.com/v1.0/users?$filter=userType eq 'Guest'"
+                     "&$select=id,displayName,mail,createdDateTime,accountEnabled&$top=999")
+        pages = prefetch(self.credential, lambda url: paged_get(url, headers), [app_url, guest_url])
         try:
-            apps = paged_get(app_url, headers)
+            apps = pages[app_url].result()
             credentials = []
             for app in apps:
                 for cred_type, creds in (("Secret", app.get("passwordCredentials") or []),
@@ -309,10 +322,8 @@ class SecurityExport:
             self.write_sheet("AppCredentialExpiry", [], empty_message=f"App credential collection failed: {exc}")
             print(f"WARNING: App credential collection failed: {exc}")
 
-        guest_url = ("https://graph.microsoft.com/v1.0/users?$filter=userType eq 'Guest'"
-                     "&$select=id,displayName,mail,createdDateTime,accountEnabled&$top=999")
         try:
-            raw_guests = paged_get(guest_url, headers)
+            raw_guests = pages[guest_url].result()
             guests = [{
                 "DisplayName": g.get("displayName"), "Mail": g.get("mail"),
                 "CreatedDateTime": g.get("createdDateTime"), "AccountEnabled": g.get("accountEnabled"),
@@ -328,6 +339,7 @@ class SecurityExport:
             print(f"WARNING: Guest user collection failed: {exc}")
 
 
+@collection_phase
 def run(
     credential=None,
     subscription_ids=None,

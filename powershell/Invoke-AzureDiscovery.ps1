@@ -134,7 +134,12 @@ function Invoke-ResourceGraphQuery {
     )
 
     Write-Host "  Querying: $Description..." -ForegroundColor DarkGray
-    $results = @()
+    if ($graphBatch -and $graphBatch.ContainsKey($Query)) {
+        $cachedRows = @(Get-WorkshopCachedRows $graphBatch $Query)
+        Write-Host "    Found $($cachedRows.Count) records." -ForegroundColor DarkGray
+        return $cachedRows
+    }
+    $results = [System.Collections.Generic.List[object]]::new()
     $skipToken = $null
 
     do {
@@ -145,12 +150,12 @@ function Invoke-ResourceGraphQuery {
         if ($skipToken) { $params['SkipToken'] = $skipToken }
 
         $response = Search-AzGraph @params
-        $results += $response.Data
+        foreach ($row in $response.Data) { $results.Add($row) }
         $skipToken = $response.SkipToken
     } while ($skipToken)
 
     Write-Host "    Found $($results.Count) records." -ForegroundColor DarkGray
-    return $results
+    return $results.ToArray()
 }
 
 function Export-ToExcel {
@@ -181,6 +186,12 @@ function Export-ToExcel {
 #endregion
 
 #region ─── 1. Subscriptions Overview ──────────────────────────────────────────
+$graphBatch = @{}
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+    . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+    $queries = @(Get-WorkshopLiteralQueries -Path $PSCommandPath -CommandNames @('Invoke-ResourceGraphQuery'))
+    $graphBatch = Invoke-WorkshopGraphBatch -Queries $queries
+}
 
 Write-Host "[1/14] Subscriptions Overview" -ForegroundColor Green
 

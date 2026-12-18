@@ -107,7 +107,7 @@ $queriesFailed = 0
 # query text. Many checklists embed identical/shared queries (e.g. generic tagging or
 # naming checks reused across services) - deduplicating avoids re-running the same
 # Resource Graph query over the network more than once.
-$allItems = @()
+$allItems = [System.Collections.Generic.List[object]]::new()
 foreach ($file in $checklistFiles) {
     try {
         $checklist = Get-Content -Path $file.FullName -Raw | ConvertFrom-Json
@@ -123,7 +123,7 @@ foreach ($file in $checklistFiles) {
     Write-Host "  [$serviceName] $($graphItems.Count) automated checks" -ForegroundColor Gray
 
     foreach ($item in $graphItems) {
-        $allItems += [PSCustomObject]@{ Service = $serviceName; Item = $item }
+        $allItems.Add([PSCustomObject]@{ Service = $serviceName; Item = $item })
     }
 }
 
@@ -135,6 +135,11 @@ Write-Host "  $($allItems.Count) checks map to $($byQuery.Count) unique Resource
 # concurrently (PS7+) using -DefaultProfile to pass the auth context per-call instead of
 # mutating the shared/global Az context, which keeps this safe across threads.
 $throttleLimit = 16
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+    . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+    if ($env:AZWORKSHOP_COLLECTION_THROTTLE) { $throttleLimit = Get-WorkshopCollectionThrottle }
+}
+$queryErrors = [System.Collections.Concurrent.ConcurrentBag[object]]::new()
 if ($PSVersionTable.PSVersion.Major -ge 7) {
     $azContext = Get-AzContext
     $resultsBag = [System.Collections.Concurrent.ConcurrentBag[object]]::new()
@@ -146,9 +151,10 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
         $scopeSubscriptionIds = $using:subscriptionIds
         $bag = $using:resultsBag
         $fails = $using:failCount
+        $errors = $using:queryErrors
         $localPillarMap = $using:pillarMap
 
-        $rows = @()
+        $rows = [System.Collections.Generic.List[object]]::new()
         try {
             $skip = $null
             do {
@@ -167,11 +173,14 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
                         Start-Sleep -Seconds ([math]::Min(60, [math]::Pow(2, $queryAttempt)))
                     }
                 } while ($true)
-                $rows += $r.Data
+                foreach ($row in $r.Data) { $rows.Add($row) }
                 $skip = $r.SkipToken
             } while ($skip)
         } catch {
             $fails.Add($true)
+            $services = @($group.Group.Service | Sort-Object -Unique) -join ', '
+            $errors.Add([PSCustomObject]@{ Service = $services; Query = $group.Name; Error = $_.Exception.Message })
+            Write-Warning "Checklist query failed for $services : $($_.Exception.Message)"
             return
         }
 
@@ -215,18 +224,21 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
 } else {
     foreach ($group in $byQuery) {
         $queriesRun++
-        $rows = @()
+        $rows = [System.Collections.Generic.List[object]]::new()
         try {
             $skip = $null
             do {
                 $p = @{ Query = $group.Name; Subscription = $subscriptionIds; First = 1000 }
                 if ($skip) { $p['SkipToken'] = $skip }
                 $r = Invoke-SearchAzGraphWithRetry -Parameters $p
-                $rows += $r.Data
+                foreach ($row in $r.Data) { $rows.Add($row) }
                 $skip = $r.SkipToken
             } while ($skip)
         } catch {
             $queriesFailed++
+            $services = @($group.Group.Service | Sort-Object -Unique) -join ', '
+            $queryErrors.Add([PSCustomObject]@{ Service = $services; Query = $group.Name; Error = $_.Exception.Message })
+            Write-Warning "Checklist query failed for $services : $($_.Exception.Message)"
             continue
         }
 
@@ -258,8 +270,13 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
 
 Write-Host "`n  Ran $queriesRun checklist queries ($queriesFailed failed/unsupported)." -ForegroundColor Gray
 Write-Host "  $($findings.Count) non-compliant findings." -ForegroundColor Gray
+if ($queryErrors.Count -gt 0) {
+    $queryErrors.ToArray() | Export-Excel -Path $outputFile -WorksheetName "QueryErrors" -AutoSize -AutoFilter -FreezeTopRow -BoldTopRow -TableStyle Medium6
+}
 
-$findingsOut = if ($findings.Count -gt 0) { $findings } else { @([PSCustomObject]@{ Result = "No non-compliant resources found" }) }
+$findingsOut = if ($findings.Count -gt 0) { $findings } elseif ($queriesFailed -gt 0) {
+    @([PSCustomObject]@{ Result = "No findings returned; $queriesFailed queries failed. See QueryErrors." })
+} else { @([PSCustomObject]@{ Result = "No non-compliant resources found" }) }
 $findingsOut | Export-Excel -Path $outputFile -WorksheetName "Findings" -AutoSize -AutoFilter -FreezeTopRow -BoldTopRow -TableStyle Medium6
 
 $bySeverityPillar = @($findings | Group-Object WafPillar, Severity | ForEach-Object {

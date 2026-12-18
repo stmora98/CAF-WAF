@@ -11,9 +11,10 @@ bootstrap.ensure_dependencies()
 from datetime import datetime, timedelta, timezone
 
 from azure.mgmt.monitor import MonitorManagementClient
+import threading
 
-from common.argquery import run_query
-from common.auth import get_credential, resolve_subscription_ids, subscription_name_map
+from common.auth import get_credential
+from collection_io import collection_phase, ordered_map, resolve_subscription_ids, subscription_name_map, run_query
 from common.excelio import add_sheet, make_output_path, new_workbook, save
 from common.pricing import get_app_service_plan_monthly_cost, suggest_smaller_app_service_sku
 
@@ -35,7 +36,8 @@ def _avg_max(monitor_client: MonitorManagementClient, resource_id: str, metric_n
             metricnames=metric_name,
             aggregation="Average,Maximum",
         )
-    except Exception:
+    except Exception as exc:
+        print(f"  ! Metric {metric_name} unavailable for {resource_id}: {exc}")
         return None, None
 
     averages, maximums = [], []
@@ -57,6 +59,7 @@ def _avg_only(monitor_client: MonitorManagementClient, resource_id: str, metric_
     return avg
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
@@ -69,7 +72,19 @@ def run(credential=None, subscription_ids=None) -> str:
 
     # resource_uri passed to each call carries its own subscription, so the client's
     # subscription_id is just a placeholder required by the SDK constructor.
-    monitor_client = MonitorManagementClient(credential, subscription_id=subscription_ids[0])
+    client_lock = threading.Lock()
+    local = threading.local()
+
+    def monitor():
+        if not hasattr(local, "client"):
+            local.client = MonitorManagementClient(credential, subscription_id=subscription_ids[0])
+            with client_lock:
+                credential._closers.append(local.client.close)
+        return local.client
+
+    def collect_metrics(resource, names):
+        client = monitor()
+        return resource, [_avg_max(client, resource["id"], name, start_time, end_time) for name in names]
 
     print(f"\n=== Azure Metrics Discovery (Last {DAYS_BACK} days) ===")
     print(f"Output: {output_path}\n")
@@ -89,9 +104,10 @@ resources
 | order by name asc""")
 
     vm_rows = []
-    for i, vm in enumerate(vms, start=1):
+    for i, (vm, metrics) in enumerate(ordered_map(
+            lambda vm: collect_metrics(vm, ["Percentage CPU"]), vms), start=1):
         print(f"  ({i}/{len(vms)}) {vm.get('name')}", end="\r")
-        cpu_avg, cpu_max = _avg_max(monitor_client, vm["id"], "Percentage CPU", start_time, end_time)
+        cpu_avg, cpu_max = metrics[0]
         if cpu_avg is None:
             sizing = "No data"
         elif cpu_avg < 5:
@@ -122,11 +138,15 @@ resources
 | order by name asc""")
 
     sql_rows = []
-    for i, db in enumerate(sql_dbs, start=1):
+    def collect_sql(db):
+        client = monitor()
+        dtu = _avg_only(client, db["id"], "dtu_consumption_percent", start_time, end_time)
+        cpu = _avg_only(client, db["id"], "cpu_percent", start_time, end_time) if dtu is None else None
+        storage = _avg_only(client, db["id"], "storage_percent", start_time, end_time)
+        return db, dtu, cpu, storage
+
+    for i, (db, dtu_avg, cpu_avg, storage_used) in enumerate(ordered_map(collect_sql, sql_dbs), start=1):
         print(f"  ({i}/{len(sql_dbs)}) {db.get('name')}", end="\r")
-        dtu_avg = _avg_only(monitor_client, db["id"], "dtu_consumption_percent", start_time, end_time)
-        cpu_avg = _avg_only(monitor_client, db["id"], "cpu_percent", start_time, end_time) if dtu_avg is None else None
-        storage_used = _avg_only(monitor_client, db["id"], "storage_percent", start_time, end_time)
 
         usage_metric = dtu_avg if dtu_avg is not None else cpu_avg
         metric_type = "DTU%" if dtu_avg is not None else "CPU%"
@@ -162,10 +182,10 @@ resources
 | order by name asc""")
 
     plan_rows = []
-    for i, plan in enumerate(plans, start=1):
+    for i, (plan, metrics) in enumerate(ordered_map(
+            lambda plan: collect_metrics(plan, ["CpuPercentage", "MemoryPercentage"]), plans), start=1):
         print(f"  ({i}/{len(plans)}) {plan.get('name')}", end="\r")
-        cpu_avg = _avg_only(monitor_client, plan["id"], "CpuPercentage", start_time, end_time)
-        mem_avg = _avg_only(monitor_client, plan["id"], "MemoryPercentage", start_time, end_time)
+        cpu_avg, mem_avg = metrics[0][0], metrics[1][0]
 
         if cpu_avg is None:
             sizing = "No data"
@@ -213,10 +233,10 @@ resources
 | order by name asc""")
 
     storage_rows = []
-    for i, sa in enumerate(storage_accounts, start=1):
+    for i, (sa, metrics) in enumerate(ordered_map(
+            lambda sa: collect_metrics(sa, ["Transactions", "Availability"]), storage_accounts), start=1):
         print(f"  ({i}/{len(storage_accounts)}) {sa.get('name')}", end="\r")
-        transactions = _avg_only(monitor_client, sa["id"], "Transactions", start_time, end_time)
-        availability = _avg_only(monitor_client, sa["id"], "Availability", start_time, end_time)
+        transactions, availability = metrics[0][0], metrics[1][0]
 
         if transactions is None:
             activity = "No data"
@@ -250,10 +270,17 @@ resources
 | order by type asc, name asc""")
 
     diag_rows = []
-    for i, res in enumerate(diag_coverage, start=1):
+    def collect_diagnostics(res):
+        try:
+            return res, list(monitor().diagnostic_settings.list(res["id"])), None
+        except Exception as exc:
+            return res, [], exc
+
+    for i, (res, settings, error) in enumerate(ordered_map(collect_diagnostics, diag_coverage), start=1):
         print(f"  ({i}/{len(diag_coverage)}) {res.get('name')}", end="\r")
         try:
-            settings = list(monitor_client.diagnostic_settings.list(res["id"]))
+            if error:
+                raise error
             has_diag = len(settings) > 0
             destinations = []
             for s in settings:
@@ -266,7 +293,8 @@ resources
                     dest.append("EventHub")
                 destinations.append("+".join(dest))
             destinations_str = "; ".join(destinations) if has_diag else "None"
-        except Exception:
+        except Exception as exc:
+            print(f"  ! Diagnostics unavailable for {res['id']}: {exc}")
             has_diag = False
             destinations_str = "Error/NotSupported"
 

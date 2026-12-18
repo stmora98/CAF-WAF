@@ -50,10 +50,19 @@ The launcher installs everything else for you the first time it runs — you don
 |---|---|
 | PowerShell 7 | **You must install this yourself** — [aka.ms/powershell](https://aka.ms/powershell) |
 | Az PowerShell modules (`Az.Accounts`, `Az.Resources`, `Az.ResourceGraph`, `Az.Monitor`, `ImportExcel`) | Auto-installed for your user on first run |
-| Python 3.6+ | Pre-installed in Azure Cloud Shell; install separately for local Windows runs ([python.org](https://www.python.org/downloads/)) |
+| `Microsoft.Graph.Authentication` | Auto-installed before the permissions screen unless `-SkipGraphSecurity`; Graph sign-in requests the delegated scopes listed above |
+| Python 3.9+ | Pre-installed in Azure Cloud Shell; install separately for local Windows runs ([python.org](https://www.python.org/downloads/)). The launcher rejects older interpreters and skips invalid Windows Store aliases. |
 | `openpyxl` (Python package) | Auto-installed by the launcher when Python is found |
 
 The toolkit suppresses Az.Monitor's advance breaking-change notices only for its current PowerShell process. Operational warnings and errors remain visible, and your persistent Azure PowerShell configuration is not changed.
+
+Python code targets **3.9 and later**. Dashboard f-string expressions avoid syntax that only became valid in Python 3.12. To install the optional Python collector dependencies into a specific environment, use that interpreter with `python -m pip install -r python/requirements.txt`; the dashboard itself needs `openpyxl` (and `xlrd` only for legacy `.xls` input). Run Python regressions with:
+
+```powershell
+python -m unittest discover -s tests -q
+```
+
+Compatibility checks include Python 3.9 grammar, pre-3.12 f-string restrictions, and offline imports. These checks supplement, but do not replace, running the suite on an actual Python 3.9 interpreter. The current change was runtime-tested on Python 3.13.15; Python 3.9 dependency resolution and static compatibility checks passed, but no usable 3.9 runtime was available locally.
 
 ## How to run it
 
@@ -61,10 +70,11 @@ The toolkit suppresses Az.Monitor's advance breaking-change notices only for its
 
 1. Confirm the toolkit lives under `C:\` (see [Where to install it](#1-where-to-install-it) above) and [PowerShell 7](https://aka.ms/powershell) is installed.
 2. Double-click **[`Start-AzureWorkshop.cmd`](Start-AzureWorkshop.cmd)**.
-3. A console window opens and checks/installs prerequisites automatically — this only takes a while the first time.
-4. An Azure sign-in window appears. Pick (or sign into) the account that has the roles listed above for the tenant/subscriptions you want to assess.
-5. Watch the console — it prints `PHASE 1/7` through `PHASE 7/7` as it works. Leave the window open until it says the workshop completed successfully.
-6. The dashboard opens automatically in your browser. You can reopen it any time from `AzureWorkshop\07_Dashboard\WAF_Dashboard.html`.
+3. The **first screen is Local prerequisites (1/2)**: PowerShell version (7.0+), Python version (3.9+), `openpyxl`, and required PowerShell modules, with status and remediation for each. This also opens using built-in Windows PowerShell when PowerShell 7 is missing. **Continue** is disabled if a required runtime is missing/unsupported; use **Recheck** after fixing it (reopen the launcher after changing PATH). Missing modules/packages are marked for automatic installation after confirmation; installation/import failures stop the run. No installation or Azure sign-in happens before this screen.
+4. After confirming, dependencies are installed if needed and Azure sign-in appears. Pick the account that has the roles listed above.
+5. Select one or more subscriptions in the workshop's graphical picker. The **Permissions (2/2)** screen then checks effective core read permissions on each subscription, cost-query permission (unless `-SkipFinOps`), active Entra role claims, Graph delegated consent, and small read-only Graph API probes. Graph may prompt for sign-in/admin consent here; its account and tenant must match Azure. Required read-access failures or unverifiable results block the assessment; optional gaps do not. Missing role claims alone are a warning, not proof of missing access (activate PIM roles and sign in again when needed). Key Vault data-plane, billing-account and Defender for Endpoint access/licensing are explicitly marked as not verified until collection. **Recheck**, **Continue**, and **Cancel** are available. Cloud Shell/non-Windows sessions use equivalent console checks. Previous output is only archived/removed after both screens are confirmed; cancelling preserves it.
+6. Watch the console — it prints `PHASE 1/7` through `PHASE 7/7` as it works. Leave the window open until the **ASSESSMENT SUMMARY** appears, then review its errors and missing-data sections.
+7. When there are no failed phases, the dashboard opens automatically in your browser. You can reopen a generated dashboard any time from `AzureWorkshop\07_Dashboard\WAF_Dashboard.html`.
 
 Need a faster first pass, or want to skip an optional phase? Double-clicking can't pass parameters — instead open a PowerShell 7 window in this folder and run it directly, e.g. `./powershell/Launch-AzureWorkshop.ps1 -SkipMetrics` (see [Parameters](#launch-azureworkshopps1) below for the full list of flags).
 
@@ -106,6 +116,45 @@ The **Metrics phase is almost always the bottleneck** — it queries Azure Monit
 | 7. Dashboard generation | `generate-dashboard.py` | ~5 sec |
 
 > **No Service Principal required.** Everything runs under your logged-in user context. Defender for Cloud posture is the baseline; unavailable optional security sources are recorded in `SourceStatus` without aborting the assessment.
+
+### Collection performance and concurrency
+
+Collection keeps the same subscription scope, queries, worksheet schemas, permissions, and optional-source behavior. It does not enable a reduced-coverage "fast scan".
+
+- **Discovery, Advisor, FinOps, Governance, and Security posture:** independent Resource Graph queries run in bounded workers. Every query follows its own continuation tokens, keeps page order, and retains its original failure handling. Conditional/fallback queries are not executed speculatively.
+- **Advisor and FinOps REST:** per-subscription cost, budget, and reservation requests run concurrently. Both top-level `nextLink` and Cost Management `properties.nextLink` are followed, without flattening cost row arrays.
+- **Key Vault:** vaults are queried concurrently; secret and certificate metadata remain separate. A denied secret listing does not discard certificate results. No secret values are requested.
+- **Metrics:** resource-level Azure Monitor and diagnostic-setting calls run concurrently. Compatible metrics are batched into one request; if a batch is unsupported, the collector retries the individual metrics instead of dropping them. Output order and the six metric worksheet schemas are retained.
+- **Python collectors:** share bounded I/O workers, thread-local service clients, serialized credential access, and single-flight query caching. Subscription metadata is reused by the launcher, and workbook writes stay serialized.
+- **Subscription metadata** is reused within Advisor/FinOps instead of being enumerated again for every export.
+- **Large result sets** use linear-time page accumulation. The launcher inspects each workbook through one open Excel package rather than reloading it for every worksheet.
+- Excel writes remain sequential, phases remain ordered, and workers never change the shared Azure context. Interactive sign-ins are not run in parallel. Query caches exist only within the current phase/run; old assessment results are not reused.
+
+The shared PowerShell and Python collectors default to **4** simultaneous requests. PowerShell checklist queries retain their existing default of **16**. To override these defaults, set `AZWORKSHOP_COLLECTION_THROTTLE` to an integer from **1 to 16** before starting the launcher:
+
+```powershell
+$env:AZWORKSHOP_COLLECTION_THROTTLE = '4'
+.\powershell\Launch-AzureWorkshop.ps1
+# Use '1' for sequential execution when comparing results or diagnosing throttling.
+```
+
+PowerShell metrics can override that setting with `AZWORKSHOP_METRICS_THROTTLE`; Python collectors can override it with `AZWORKSHOP_WORKERS`. Invalid settings fail explicitly rather than silently changing the requested concurrency.
+
+Copy `powershell/Workshop.Collection.ps1` together with the collector scripts to enable shared concurrency. Pasting a standalone collector without this helper retains its sequential fallback. Concurrency changes latency, not access rights; a heavily throttled tenant may benefit from a lower limit.
+
+Offline regression/performance checks use simulated I/O, not customer Azure data:
+
+```powershell
+pwsh -NoProfile -File ./tests/Test-WorkshopPreflight.ps1
+pwsh -NoProfile -File ./tests/Test-CollectionPerformance.ps1
+pwsh -NoProfile -File ./tests/Test-MetricsCollection.ps1
+pwsh -NoProfile -File ./tests/Test-WorkshopReporting.ps1
+python -m unittest discover -s tests -q
+```
+
+These checks verify parallel/sequential result equivalence, full pagination, duplicate-query elimination, bounded overlap, retries, permission failures, and preservation of partial Key Vault results. Their timing figures are synthetic benchmarks, not a promise of a particular speedup against Azure.
+
+The preflight test is offline and verifies runtime/dependency statuses, effective permission checks, Graph/Entra gaps, startup blocking, and preservation of previous output. Add `-Gui` on Windows to exercise the actual prerequisite window and its Recheck/Continue controls.
 
 ## Architecture
 
@@ -211,6 +260,27 @@ AzureWorkshop/
 
 ## Dashboard Features
 
+### Final console summary and collection gaps
+
+The launcher prints a per-phase status (`Completed`, `Partial`, `Failed`, `Skipped`, or `NotRun`) and saves the same evidence to `AzureWorkshop/AssessmentSummary.json`. Review:
+
+- **Errors:** terminating/non-terminating PowerShell errors and dashboard generation failures.
+- **Warnings / incomplete data:** collection warnings, permission failures, unavailable/partial security sources (including the required access), unreadable workbooks, and failed checklist queries.
+- **No data returned:** empty worksheets, placeholder rows, and resources with no metric samples. Empty results alone are **not** treated as errors or evidence of a healthy environment.
+- **Skipped by request:** explicitly skipped phases and security sources.
+
+Each entry identifies the phase and dataset/resource when available. Failed metric calls now include their resource ID and the underlying error. Checklist query failures are also preserved in the workbook's `QueryErrors` sheet, instead of silently appearing as zero findings.
+
+A failed collection phase does not prevent the remaining phases from running. Missing, stale, or unreadable phase workbooks are retried up to three times; Advisor and FinOps are validated separately even though they share a folder. Recovered attempts remain visible in the summary. The launcher exits with code **1** if a phase or dashboard generation failed; partial results and explicitly skipped phases do not by themselves produce a nonzero exit code. An unexpected orchestration error still prints/saves the summary and marks unreached phases as `NotRun`. This summary covers the assessment phases after sign-in and scope selection; prerequisite/authentication failures stop before the assessment starts.
+
+The sign-in change uses [`Update-AzConfig -LoginExperienceV2 Off -Scope Process`](https://learn.microsoft.com/powershell/azure/configure-global-settings): it does not change the saved user preference or remove the workshop's multi-subscription picker.
+
+Offline PowerShell regression tests (no Azure sign-in or queries):
+
+```powershell
+pwsh -NoProfile -File ./tests/Test-WorkshopReporting.ps1
+```
+
 The Python agent produces a **WAF_Dashboard.html** with:
 
 - **Overall WAF Score** (0-100, weighted across 5 pillars)
@@ -243,8 +313,10 @@ The Python agent produces a **WAF_Dashboard.html** with:
 | `-SkipMetrics` | Skip the metrics phase (faster, but no right-sizing data) |
 | `-SkipFinOps` | Skip the extended cost export (actual cost, budgets, reservation utilization) |
 | `-KeepPrevious` | Archive the previous output folder (timestamp suffix) instead of deleting it |
-| `-SkipGraphSecurity` | Skip the interactive Microsoft Graph sign-in for Defender XDR incidents/alerts, keeping Defender for Cloud + Endpoint data |
+| `-SkipGraphSecurity` | Skip Microsoft Graph sign-in and incidents/alerts/app credentials/guest-user checks and collection, keeping Defender for Cloud + Endpoint data |
 | `-ForceAccountSelection` | Force a full interactive sign-in page if the account picker seems stuck on a cached account |
+| `-SubscriptionIds` | Comma-separated subscription IDs; bypass the workshop picker for scripted runs |
+| `-NonInteractive` | Print prerequisite results without confirmation screens; required failures still stop the run. Use `-SubscriptionIds` to set scope explicitly. Azure/Graph authentication may still require interaction. |
 
 ### Individual Scripts
 

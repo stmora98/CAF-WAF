@@ -50,6 +50,7 @@ import phase4_governance
 import phase5_security
 import phase6_checklists
 from common.auth import get_credential, list_enabled_subscriptions
+from collection_io import CollectionCredential
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -295,6 +296,7 @@ def main() -> int:
     all_subs = list_enabled_subscriptions(credential)
     if not all_subs:
         raise RuntimeError("No enabled subscriptions are accessible in the current tenant.")
+    credential = CollectionCredential(credential, subscriptions=all_subs)
     subs = select_subscriptions(all_subs, args.subscription_ids)
     subscription_ids = [s.subscription_id for s in subs]
 

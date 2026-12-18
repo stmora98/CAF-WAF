@@ -8,12 +8,14 @@ from __future__ import annotations
 import bootstrap
 bootstrap.ensure_dependencies()
 
-from common.argquery import run_query
-from common.auth import get_credential, list_enabled_subscriptions, resolve_subscription_ids, subscription_name_map
+from common.auth import get_credential
+from collection_io import (collection_phase, QuerySheets, list_enabled_subscriptions,
+                           resolve_subscription_ids, subscription_name_map, rest_pages, subscription_rows)
 from common.excelio import add_sheet, make_output_path, new_workbook, save
-from common.httpretry import get_bearer_token, request_with_retry
+from common.httpretry import get_bearer_token
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
@@ -23,16 +25,13 @@ def run(credential=None, subscription_ids=None) -> str:
 
     print("\n=== Azure Advisor Export ===")
 
-    def q(sheet: str, query: str):
-        rows = run_query(credential, subscription_ids, query)
+    def enrich(rows):
         # subscriptionId alone (a GUID) isn't useful in a dashboard filter dropdown - add the
         # friendly display name alongside it wherever the query already projects it.
         for row in rows:
             if "subscriptionId" in row:
                 row["Subscription"] = sub_names.get(row["subscriptionId"], row["subscriptionId"])
-        count = add_sheet(wb, sheet, rows, empty_message="No recommendations")
-        print(f"  [{sheet}] {count} rows")
-        return rows
+    q = QuerySheets(credential, subscription_ids, wb, "No recommendations", enrich)
 
     q("AllRecommendations", """
 advisorresources
@@ -142,28 +141,29 @@ advisorresources
         access_token = get_bearer_token(credential)
         headers = {"Authorization": f"Bearer {access_token}"}
         subs = [s for s in list_enabled_subscriptions(credential) if s.subscription_id in subscription_ids]
-        for sub in subs:
+        def collect_subscription(sub):
+            rows = []
             url = (f"https://management.azure.com/subscriptions/{sub.subscription_id}"
                    f"/providers/Microsoft.Consumption/reservationRecommendations?api-version=2021-10-01")
             try:
-                resp = request_with_retry("GET", url, headers=headers, timeout=60)
-                for item in resp.json().get("value", []):
-                    p = item.get("properties", {})
-                    reservation_rows.append({
-                        "Subscription": sub.display_name,
-                        "SubscriptionId": sub.subscription_id,
-                        "ResourceType": p.get("resourceType"),
-                        "SkuName": p.get("skuName"),
-                        "Location": p.get("location"),
-                        "Term": p.get("term"),
-                        "LookBackPeriod": p.get("lookBackPeriod"),
-                        "RecommendedQty": p.get("recommendedQuantity"),
-                        "CostWithNoRI": p.get("costWithNoReservedInstances"),
-                        "CostWithRI": p.get("totalCostWithReservedInstances"),
-                        "NetSavings": p.get("netSavings"),
-                        "Currency": p.get("currency"),
-                        "Scope": p.get("scope"),
-                    })
+                for page in rest_pages("GET", url, headers):
+                    for item in page.get("value", []):
+                        p = item.get("properties", {})
+                        rows.append({
+                            "Subscription": sub.display_name,
+                            "SubscriptionId": sub.subscription_id,
+                            "ResourceType": p.get("resourceType"),
+                            "SkuName": p.get("skuName"),
+                            "Location": p.get("location"),
+                            "Term": p.get("term"),
+                            "LookBackPeriod": p.get("lookBackPeriod"),
+                            "RecommendedQty": p.get("recommendedQuantity"),
+                            "CostWithNoRI": p.get("costWithNoReservedInstances"),
+                            "CostWithRI": p.get("totalCostWithReservedInstances"),
+                            "NetSavings": p.get("netSavings"),
+                            "Currency": p.get("currency"),
+                            "Scope": p.get("scope"),
+                        })
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)
                 if status in (401, 403):
@@ -171,9 +171,12 @@ advisorresources
                           f"{sub.display_name} (needs Cost Management Reader).")
                 else:
                     print(f"  ! Reservation recommendations unavailable for subscription {sub.display_name}: {exc}")
+            return rows
+        reservation_rows.extend(subscription_rows(subs, collect_subscription))
     except Exception as exc:
         print(f"  ! Could not check reservation recommendations: {exc}")
 
+    q.close()
     count = add_sheet(
         wb, "ReservationRecommendations", reservation_rows,
         empty_message="No reservation/savings plan recommendations found (or permission "

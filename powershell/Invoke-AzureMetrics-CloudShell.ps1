@@ -2,6 +2,10 @@
   Azure Monitor Metrics Discovery - Right-Sizing & Reliability Gaps
   Paste into Cloud Shell (PowerShell). Queries metrics per resource (slower than ARG).
   Covers last 30 days of metric data.
+  Monitor reads use four workers by default. AZWORKSHOP_METRICS_THROTTLE overrides
+  AZWORKSHOP_COLLECTION_THROTTLE (both must be integers from 1-16). Inventory order,
+  warnings and Excel writes remain
+  on the caller thread; workers share only the explicitly supplied auth context.
 #>
 
 $_outDir = if ($env:AZWORKSHOP_OUTPUT) { $env:AZWORKSHOP_OUTPUT } else { $HOME }
@@ -30,6 +34,7 @@ if (-not (Get-Module -ListAvailable -Name ImportExcel)) {
 }
 Import-Module ImportExcel
 Import-Module Az.Monitor
+$metricContext = Get-AzContext -ErrorAction Stop
 
 # Keep direct phase runs readable without changing the user's persistent Az configuration.
 try {
@@ -60,7 +65,7 @@ function Get-AllResourceGraphRows {
     $all = [System.Collections.Generic.List[object]]::new()
     $skip = $null
     do {
-        $p = @{ Query = $Query; Subscription = $subscriptionIds; First = 1000 }
+        $p = @{ Query = $Query; Subscription = $subscriptionIds; First = 1000; DefaultProfile = $metricContext }
         if ($skip) { $p['SkipToken'] = $skip }
         $attempt = 0
         do {
@@ -82,45 +87,221 @@ function Get-AllResourceGraphRows {
 }
 
 function Get-AvgMetric {
-    param([string]$ResourceId, [string]$MetricName, [string]$Aggregation = "Average")
+    param([string]$ResourceId, [string]$MetricName, [string]$Aggregation = "Average", $DefaultProfile)
     $attempt = 0
     do {
         try {
             $metric = Get-AzMetric -ResourceId $ResourceId -MetricName $MetricName `
                 -StartTime $startTime -EndTime $endTime -AggregationType $Aggregation `
-                -TimeGrain 1.00:00:00 -WarningAction SilentlyContinue -ErrorAction Stop
+                -TimeGrain 1.00:00:00 -DefaultProfile $DefaultProfile -WarningAction SilentlyContinue -ErrorAction Stop
             $values = $metric.Data | Where-Object { $null -ne $_.Average } | Select-Object -ExpandProperty Average
             if ($values.Count -gt 0) {
                 return [math]::Round(($values | Measure-Object -Average).Average, 2)
             }
+            Write-Warning "Metric $MetricName (Average) returned no samples for $ResourceId."
             return $null
         } catch {
             $attempt++
-            if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) { return $null }
+            if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) {
+                Write-Warning "Metric $MetricName (Average) unavailable for $ResourceId : $($_.Exception.Message)"
+                return $null
+            }
             Start-Sleep -Seconds ([math]::Min(20, [math]::Pow(2, $attempt)))
         }
     } while ($true)
 }
 
 function Get-MaxMetric {
-    param([string]$ResourceId, [string]$MetricName)
+    param([string]$ResourceId, [string]$MetricName, $DefaultProfile)
     $attempt = 0
     do {
         try {
             $metric = Get-AzMetric -ResourceId $ResourceId -MetricName $MetricName `
                 -StartTime $startTime -EndTime $endTime -AggregationType Maximum `
-                -TimeGrain 1.00:00:00 -WarningAction SilentlyContinue -ErrorAction Stop
+                -TimeGrain 1.00:00:00 -DefaultProfile $DefaultProfile -WarningAction SilentlyContinue -ErrorAction Stop
             $values = $metric.Data | Where-Object { $null -ne $_.Maximum } | Select-Object -ExpandProperty Maximum
             if ($values.Count -gt 0) {
                 return [math]::Round(($values | Measure-Object -Maximum).Maximum, 2)
             }
+            Write-Warning "Metric $MetricName (Maximum) returned no samples for $ResourceId."
             return $null
         } catch {
             $attempt++
-            if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) { return $null }
+            if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) {
+                Write-Warning "Metric $MetricName (Maximum) unavailable for $ResourceId : $($_.Exception.Message)"
+                return $null
+            }
             Start-Sleep -Seconds ([math]::Min(20, [math]::Pow(2, $attempt)))
         }
     } while ($true)
+}
+
+function Get-AverageMetricBatch {
+    param([string]$ResourceId, [string[]]$MetricNames, $DefaultProfile)
+    # Get-AzMetric supports multiple names, but only ONE AggregationType. Batch
+    # identical daily Average queries; never substitute Average for Maximum.
+    $attempt = 0
+    do {
+        try {
+            $metrics = @(Get-AzMetric -ResourceId $ResourceId -MetricName $MetricNames `
+                -StartTime $startTime -EndTime $endTime -AggregationType Average `
+                -TimeGrain 1.00:00:00 -DefaultProfile $DefaultProfile -WarningAction SilentlyContinue -ErrorAction Stop
+            )
+            $result = @{}
+            foreach ($name in $MetricNames) {
+                $matches = @($metrics | Where-Object { $_.Name.Value -eq $name -or $_.Name -eq $name })
+                if ($matches.Count -eq 1) {
+                    $values = @($matches[0].Data | Where-Object { $null -ne $_.Average } | Select-Object -ExpandProperty Average)
+                    if ($values.Count -gt 0) {
+                        $result[$name] = [math]::Round(($values | Measure-Object -Average).Average, 2)
+                    } else {
+                        Write-Warning "Metric $name (Average) returned no samples for $ResourceId."
+                        $result[$name] = $null
+                    }
+                } else {
+                    # A missing response isn't proof of no samples; query individually.
+                    $result[$name] = Get-AvgMetric -ResourceId $ResourceId -MetricName $name -DefaultProfile $DefaultProfile
+                }
+            }
+            return $result
+        } catch {
+            $attempt++
+            if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) { break }
+            Start-Sleep -Seconds ([math]::Min(20, [math]::Pow(2, $attempt)))
+        }
+    } while ($true)
+    # Unsupported/denied names must not suppress a healthy sibling metric or
+    # replace its individual error/no-samples warning with a batch error.
+    $result = @{}
+    foreach ($name in $MetricNames) {
+        $result[$name] = Get-AvgMetric -ResourceId $ResourceId -MetricName $name -DefaultProfile $DefaultProfile
+    }
+    return $result
+}
+
+function Get-MetricDiagnosticCoverage {
+    param([string]$ResourceId, $DefaultProfile)
+    try {
+        $attempt = 0
+        do {
+            try {
+                $diag = Get-AzDiagnosticSetting -ResourceId $ResourceId -DefaultProfile $DefaultProfile -ErrorAction Stop
+                break
+            } catch {
+                $attempt++
+                if ($attempt -ge 4 -or -not (Test-TransientAzureError $_)) { throw }
+                Start-Sleep -Seconds ([math]::Min(20, [math]::Pow(2, $attempt)))
+            }
+        } while ($true)
+        $hasDiag = $diag.Count -gt 0
+        $destinations = if ($hasDiag) {
+            ($diag | ForEach-Object {
+                $d = @()
+                if ($_.WorkspaceId) { $d += "LogAnalytics" }
+                if ($_.StorageAccountId) { $d += "Storage" }
+                if ($_.EventHubAuthorizationRuleId) { $d += "EventHub" }
+                $d -join "+"
+            }) -join "; "
+        } else { "None" }
+    } catch {
+        Write-Warning "Diagnostic settings unavailable for $($ResourceId): $($_.Exception.Message)"
+        $hasDiag = $false
+        $destinations = "Error/NotSupported"
+    }
+    return [PSCustomObject]@{ HasDiagnostics = $hasDiag; Destinations = $destinations }
+}
+
+function Get-MetricsThrottleLimit {
+    # A metrics-only override takes precedence over the launcher's shared setting.
+    $setting = if ($env:AZWORKSHOP_METRICS_THROTTLE) { 'AZWORKSHOP_METRICS_THROTTLE' } else { 'AZWORKSHOP_COLLECTION_THROTTLE' }
+    $configured = [Environment]::GetEnvironmentVariable($setting)
+    if (-not $configured) { return 4 }
+    $parsed = 0
+    if (-not [int]::TryParse($configured, [ref]$parsed) -or $parsed -lt 1 -or $parsed -gt 16) {
+        throw "$setting must be an integer between 1 and 16."
+    }
+    return $parsed
+}
+
+function Invoke-MetricResourceCollection {
+    param(
+        [object[]]$Resources,
+        [ValidateSet('VM', 'SQL', 'AppPlan', 'Storage', 'Diagnostics')][string]$Kind,
+        $DefaultProfile,
+        [datetime]$StartTime,
+        [datetime]$EndTime,
+        [ValidateRange(1, 16)][int]$ThrottleLimit = (Get-MetricsThrottleLimit)
+    )
+    if ($Resources.Count -eq 0) { return }
+    $limit = $ThrottleLimit
+    $state = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    $state.ImportPSModule(@((Get-Command Get-AzMetric -ErrorAction Stop).Module.Path))
+    foreach ($name in @('Test-TransientAzureError', 'Get-AvgMetric', 'Get-MaxMetric', 'Get-AverageMetricBatch', 'Get-MetricDiagnosticCoverage')) {
+        $entry = [System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name, (Get-Item "Function:\$name").Definition)
+        $state.Commands.Add($entry)
+    }
+    $worker = {
+        param($resource, $kind, $profile, $startTime, $endTime)
+        $records = @(& {
+            switch ($kind) {
+                VM {
+                    $average = Get-AvgMetric -ResourceId $resource.id -MetricName 'Percentage CPU' -DefaultProfile $profile
+                    $maximum = Get-MaxMetric -ResourceId $resource.id -MetricName 'Percentage CPU' -DefaultProfile $profile
+                    @{ Average = $average; Maximum = $maximum }
+                }
+                SQL {
+                    $dtu = Get-AvgMetric -ResourceId $resource.id -MetricName 'dtu_consumption_percent' -DefaultProfile $profile
+                    $cpu = if ($null -eq $dtu) { Get-AvgMetric -ResourceId $resource.id -MetricName 'cpu_percent' -DefaultProfile $profile } else { $null }
+                    $storage = Get-AvgMetric -ResourceId $resource.id -MetricName 'storage_percent' -DefaultProfile $profile
+                    @{ DTU = $dtu; CPU = $cpu; Storage = $storage }
+                }
+                AppPlan {
+                    $values = Get-AverageMetricBatch -ResourceId $resource.id -MetricNames CpuPercentage, MemoryPercentage -DefaultProfile $profile
+                    @{ CPU = $values.CpuPercentage; Memory = $values.MemoryPercentage }
+                }
+                Storage {
+                    $values = Get-AverageMetricBatch -ResourceId $resource.id -MetricNames Transactions, Availability -DefaultProfile $profile
+                    @{ Transactions = $values.Transactions; Availability = $values.Availability }
+                }
+                Diagnostics { Get-MetricDiagnosticCoverage -ResourceId $resource.id -DefaultProfile $profile }
+            }
+        } 3>&1)
+        # Carry warnings as data across the runspace boundary. Forwarding the host's
+        # warning stream directly can interleave or lose warnings under redirection.
+        [PSCustomObject]@{
+            Data = @($records | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })[0]
+            Warnings = @($records | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object Message)
+        }
+    }
+    $pool = [runspacefactory]::CreateRunspacePool(1, $limit, $state, $Host)
+    $pending = [System.Collections.Generic.Queue[object]]::new()
+    try {
+        $pool.Open()
+        $next = 0
+        while ($next -lt $Resources.Count -or $pending.Count -gt 0) {
+            # Bound submitted work as well as running requests. Results and warnings
+            # are replayed in inventory order; Excel/pricing stay on the caller thread.
+            while ($next -lt $Resources.Count -and $pending.Count -lt $limit) {
+                $ps = [powershell]::Create()
+                $ps.RunspacePool = $pool
+                [void]$ps.AddScript($worker.ToString()).AddArgument($Resources[$next]).AddArgument($Kind).AddArgument($DefaultProfile).AddArgument($StartTime).AddArgument($EndTime)
+                try { $handle = $ps.BeginInvoke() } catch { $ps.Dispose(); throw }
+                $pending.Enqueue([PSCustomObject]@{ PowerShell = $ps; Handle = $handle })
+                $next++
+            }
+            $job = $pending.Dequeue()
+            try {
+                $result = @($job.PowerShell.EndInvoke($job.Handle))
+                foreach ($warning in $job.PowerShell.Streams.Warning) { Write-Warning $warning.Message }
+                if ($job.PowerShell.HadErrors) { throw $job.PowerShell.Streams.Error[0] }
+                foreach ($warning in $result[0].Warnings) { Write-Warning $warning }
+                $result[0].Data
+            } finally { $job.PowerShell.Dispose() }
+        }
+    } finally {
+        foreach ($job in $pending) { $job.PowerShell.Stop(); $job.PowerShell.Dispose() }
+        $pool.Dispose()
+    }
 }
 
 # ─── Azure Retail Prices API - best-effort cost/target-SKU estimate for right-sizing ────
@@ -159,8 +340,12 @@ function Get-AppServicePlanMonthlyCost {
             $resp = Invoke-RestMethod -Uri "https://prices.azure.com/api/retail/prices" -Body @{ '$filter' = $filt } -Method Get -TimeoutSec 20
             $prices = @($resp.Items | Where-Object { $null -ne $_.retailPrice } | Select-Object -ExpandProperty retailPrice)
             $currency = if ($resp.Items.Count -gt 0) { $resp.Items[0].currencyCode } else { $null }
+            if ($prices.Count -eq 0) {
+                Write-Warning "Retail price query returned no matching prices for SKU $SkuName in $Region."
+            }
             $_priceCache[$key] = [PSCustomObject]@{ Hourly = $(if ($prices.Count -gt 0) { ($prices | Measure-Object -Minimum).Minimum } else { $null }); Currency = $currency }
         } catch {
+            Write-Warning "Retail price unavailable for SKU $SkuName in $Region : $($_.Exception.Message)"
             $_priceCache[$key] = [PSCustomObject]@{ Hourly = $null; Currency = $null }
         }
     }
@@ -187,13 +372,14 @@ resources
 | order by name asc'
 
 $vmMetrics = @()
+$vmReadings = @(Invoke-MetricResourceCollection -Resources @($vms) -Kind VM -DefaultProfile $metricContext -StartTime $startTime -EndTime $endTime)
 $i = 0
 foreach ($vm in $vms) {
     $i++
     Write-Progress -Activity "Querying VM metrics" -Status "$i of $($vms.Count): $($vm.name)" -PercentComplete (($i/$vms.Count)*100)
 
-    $cpuAvg = Get-AvgMetric -ResourceId $vm.id -MetricName "Percentage CPU"
-    $cpuMax = Get-MaxMetric -ResourceId $vm.id -MetricName "Percentage CPU"
+    $cpuAvg = $vmReadings[$i - 1].Average
+    $cpuMax = $vmReadings[$i - 1].Maximum
 
     $sizing = if ($null -eq $cpuAvg) { "No data" }
               elseif ($cpuAvg -lt 5)  { "Idle (<5%)" }
@@ -228,14 +414,15 @@ resources
 | order by name asc'
 
 $sqlMetrics = @()
+$sqlReadings = @(Invoke-MetricResourceCollection -Resources @($sqlDbs) -Kind SQL -DefaultProfile $metricContext -StartTime $startTime -EndTime $endTime)
 $i = 0
 foreach ($db in $sqlDbs) {
     $i++
     Write-Progress -Activity "Querying SQL metrics" -Status "$i of $($sqlDbs.Count): $($db.name)" -PercentComplete (($i/$sqlDbs.Count)*100)
 
-    $dtuAvg = Get-AvgMetric -ResourceId $db.id -MetricName "dtu_consumption_percent"
-    $cpuAvg = if ($null -eq $dtuAvg) { Get-AvgMetric -ResourceId $db.id -MetricName "cpu_percent" } else { $null }
-    $storageUsed = Get-AvgMetric -ResourceId $db.id -MetricName "storage_percent"
+    $dtuAvg = $sqlReadings[$i - 1].DTU
+    $cpuAvg = $sqlReadings[$i - 1].CPU
+    $storageUsed = $sqlReadings[$i - 1].Storage
 
     $usageMetric = if ($null -ne $dtuAvg) { $dtuAvg } else { $cpuAvg }
     $metricType = if ($null -ne $dtuAvg) { "DTU%" } else { "CPU%" }
@@ -274,13 +461,14 @@ resources
 | order by name asc'
 
 $planMetrics = @()
+$planReadings = @(Invoke-MetricResourceCollection -Resources @($plans) -Kind AppPlan -DefaultProfile $metricContext -StartTime $startTime -EndTime $endTime)
 $i = 0
 foreach ($plan in $plans) {
     $i++
     Write-Progress -Activity "Querying App Plan metrics" -Status "$i of $($plans.Count): $($plan.name)" -PercentComplete (($i/$plans.Count)*100)
 
-    $cpuAvg = Get-AvgMetric -ResourceId $plan.id -MetricName "CpuPercentage"
-    $memAvg = Get-AvgMetric -ResourceId $plan.id -MetricName "MemoryPercentage"
+    $cpuAvg = $planReadings[$i - 1].CPU
+    $memAvg = $planReadings[$i - 1].Memory
 
     $sizing = if ($null -eq $cpuAvg) { "No data" }
               elseif ($cpuAvg -lt 5)  { "Idle (<5%)" }
@@ -332,13 +520,14 @@ resources
 | order by name asc'
 
 $storageMetrics = @()
+$storageReadings = @(Invoke-MetricResourceCollection -Resources @($storageAccounts) -Kind Storage -DefaultProfile $metricContext -StartTime $startTime -EndTime $endTime)
 $i = 0
 foreach ($sa in $storageAccounts) {
     $i++
     Write-Progress -Activity "Querying Storage metrics" -Status "$i of $($storageAccounts.Count): $($sa.name)" -PercentComplete (($i/$storageAccounts.Count)*100)
 
-    $transactions = Get-AvgMetric -ResourceId $sa.id -MetricName "Transactions"
-    $availability = Get-AvgMetric -ResourceId $sa.id -MetricName "Availability"
+    $transactions = $storageReadings[$i - 1].Transactions
+    $availability = $storageReadings[$i - 1].Availability
 
     $activity = if ($null -eq $transactions) { "No data" }
                 elseif ($transactions -eq 0)  { "Zero activity" }
@@ -375,38 +564,14 @@ resources
 | order by type asc, name asc'
 
 $diagResults = @()
+$diagReadings = @(Invoke-MetricResourceCollection -Resources @($diagCoverage) -Kind Diagnostics -DefaultProfile $metricContext -StartTime $startTime -EndTime $endTime)
 $i = 0
 foreach ($res in $diagCoverage) {
     $i++
     Write-Progress -Activity "Checking Diagnostic Settings" -Status "$i of $($diagCoverage.Count): $($res.name)" -PercentComplete (($i/$diagCoverage.Count)*100)
 
-    try {
-        $diagAttempt = 0
-        $diag = $null
-        do {
-            try {
-                $diag = Get-AzDiagnosticSetting -ResourceId $res.id -ErrorAction Stop
-                break
-            } catch {
-                $diagAttempt++
-                if ($diagAttempt -ge 4 -or -not (Test-TransientAzureError $_)) { throw }
-                Start-Sleep -Seconds ([math]::Min(20, [math]::Pow(2, $diagAttempt)))
-            }
-        } while ($true)
-        $hasDiag = $diag.Count -gt 0
-        $destinations = if ($hasDiag) {
-            ($diag | ForEach-Object {
-                $d = @()
-                if ($_.WorkspaceId) { $d += "LogAnalytics" }
-                if ($_.StorageAccountId) { $d += "Storage" }
-                if ($_.EventHubAuthorizationRuleId) { $d += "EventHub" }
-                $d -join "+"
-            }) -join "; "
-        } else { "None" }
-    } catch {
-        $hasDiag = $false
-        $destinations = "Error/NotSupported"
-    }
+    $hasDiag = $diagReadings[$i - 1].HasDiagnostics
+    $destinations = $diagReadings[$i - 1].Destinations
 
     $diagResults += [PSCustomObject]@{
         Name           = $res.name
@@ -435,11 +600,14 @@ resources
          targetResourceType = tostring(properties.targetResourceType),
          scopes = tostring(properties.scopes),
          description_ = tostring(properties.description)
-| project name, type, resourceGroup, subscriptionId, enabled, severity,
+| project id, name, type, resourceGroup, subscriptionId, enabled, severity,
           targetResourceType, scopes, description_
 | order by type asc, name asc'
 
-Export-Sheet -Data $alertSummary -Sheet "AlertRules"
+# ARG only returns a continuation token when id is projected. Keep it for paging,
+# then remove it so the existing AlertRules workbook schema is unchanged.
+$alertRows = @($alertSummary | Select-Object name, type, resourceGroup, subscriptionId, enabled, severity, targetResourceType, scopes, description_)
+Export-Sheet -Data $alertRows -Sheet "AlertRules"
 
 # ─── Done ────────────────────────────────────────────────────────────────────
 Write-Host "`n✅ Metrics discovery complete!" -ForegroundColor Green

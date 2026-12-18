@@ -46,15 +46,16 @@ function Invoke-SearchAzGraphWithRetry {
 # ─── Query runner with pagination ────────────────────────────────────────────
 function Get-GraphRows {
     param([string]$Query)
-    $all = @(); $skip = $null
+    if ($graphBatch -and $graphBatch.ContainsKey($Query)) { return Get-WorkshopCachedRows $graphBatch $Query }
+    $all = [System.Collections.Generic.List[object]]::new(); $skip = $null
     do {
         $p = @{ Query = $Query; Subscription = $subscriptionIds; First = 1000 }
         if ($skip) { $p['SkipToken'] = $skip }
         $r = Invoke-SearchAzGraphWithRetry -Parameters $p
-        $all += $r.Data
+        foreach ($row in $r.Data) { $all.Add($row) }
         $skip = $r.SkipToken
     } while ($skip)
-    return $all
+    return $all.ToArray()
 }
 
 function Write-Sheet {
@@ -77,6 +78,12 @@ Write-Host "Output: $outputFile`n" -ForegroundColor Yellow
 # ─── Run all queries ─────────────────────────────────────────────────────────
 
 Write-Host "Querying environment..." -ForegroundColor Green
+$graphBatch = @{}
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+    . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+    $queries = @(Get-WorkshopLiteralQueries -Path $PSCommandPath -CommandNames @('Run-Query', 'Get-GraphRows'))
+    $graphBatch = Invoke-WorkshopGraphBatch -Queries $queries -SubscriptionIds $subscriptionIds
+}
 
 Run-Query -Sheet "Subscriptions" -Query '
 resourcecontainers
@@ -323,32 +330,45 @@ if ($keyVaultList -and -not ($keyVaultList.Count -eq 1 -and $keyVaultList[0].PSO
     }
     Import-Module Az.KeyVault
     $now = Get-Date
-    foreach ($vault in $keyVaultList) {
-        try {
-            $secrets = Get-AzKeyVaultSecret -VaultName $vault.name -ErrorAction Stop
-            foreach ($s in $secrets) {
-                $days = if ($s.Expires) { [math]::Round(($s.Expires - $now).TotalDays) } else { $null }
-                $kvExpirationRows += [PSCustomObject]@{
-                    VaultName = $vault.name; ItemType = "Secret"; ItemName = $s.Name
-                    Enabled = $s.Enabled; ExpiresOn = $s.Expires; DaysUntilExpiry = $days
-                    ResourceGroup = $vault.resourceGroup; SubscriptionId = $vault.subscriptionId
-                }
+    if (Get-Command Invoke-WorkshopCollectionBatch -ErrorAction SilentlyContinue) {
+        $requests = @($keyVaultList | ForEach-Object {
+            [PSCustomObject]@{ Kind = 'Vault'; Key = $_.id; Vault = $_; Now = $now }
+        })
+        $vaultBatch = Invoke-WorkshopCollectionBatch -Requests $requests -DefaultProfile (Get-AzContext)
+        $kvExpirationRows = @(
+            foreach ($vault in $keyVaultList) {
+                if ($vaultBatch[$vault.id].Error) { throw $vaultBatch[$vault.id].Error }
+                $vaultBatch[$vault.id].Rows
             }
-        } catch {
-            Write-Host "  ! Could not read secrets for vault $($vault.name): $($_.Exception.Message)" -ForegroundColor DarkYellow
-        }
-        try {
-            $certs = Get-AzKeyVaultCertificate -VaultName $vault.name -ErrorAction Stop
-            foreach ($c in $certs) {
-                $days = if ($c.Expires) { [math]::Round(($c.Expires - $now).TotalDays) } else { $null }
-                $kvExpirationRows += [PSCustomObject]@{
-                    VaultName = $vault.name; ItemType = "Certificate"; ItemName = $c.Name
-                    Enabled = $c.Enabled; ExpiresOn = $c.Expires; DaysUntilExpiry = $days
-                    ResourceGroup = $vault.resourceGroup; SubscriptionId = $vault.subscriptionId
+        )
+    } else {
+        foreach ($vault in $keyVaultList) {
+            try {
+                $secrets = Get-AzKeyVaultSecret -VaultName $vault.name -ErrorAction Stop
+                foreach ($s in $secrets) {
+                    $days = if ($s.Expires) { [math]::Round(($s.Expires - $now).TotalDays) } else { $null }
+                    $kvExpirationRows += [PSCustomObject]@{
+                        VaultName = $vault.name; ItemType = "Secret"; ItemName = $s.Name
+                        Enabled = $s.Enabled; ExpiresOn = $s.Expires; DaysUntilExpiry = $days
+                        ResourceGroup = $vault.resourceGroup; SubscriptionId = $vault.subscriptionId
+                    }
                 }
+            } catch {
+                Write-Host "  ! Could not read secrets for vault $($vault.name): $($_.Exception.Message)" -ForegroundColor DarkYellow
             }
-        } catch {
-            Write-Host "  ! Could not read certificates for vault $($vault.name): $($_.Exception.Message)" -ForegroundColor DarkYellow
+            try {
+                $certs = Get-AzKeyVaultCertificate -VaultName $vault.name -ErrorAction Stop
+                foreach ($c in $certs) {
+                    $days = if ($c.Expires) { [math]::Round(($c.Expires - $now).TotalDays) } else { $null }
+                    $kvExpirationRows += [PSCustomObject]@{
+                        VaultName = $vault.name; ItemType = "Certificate"; ItemName = $c.Name
+                        Enabled = $c.Enabled; ExpiresOn = $c.Expires; DaysUntilExpiry = $days
+                        ResourceGroup = $vault.resourceGroup; SubscriptionId = $vault.subscriptionId
+                    }
+                }
+            } catch {
+                Write-Host "  ! Could not read certificates for vault $($vault.name): $($_.Exception.Message)" -ForegroundColor DarkYellow
+            }
         }
     }
 }

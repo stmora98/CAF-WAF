@@ -15,12 +15,14 @@ from azure.core.exceptions import HttpResponseError
 from azure.keyvault.certificates import CertificateClient
 from azure.keyvault.secrets import SecretClient
 
-from common.argquery import run_query
-from common.auth import get_credential, resolve_subscription_ids
+from common.auth import get_credential
+from collection_io import collection_phase, QuerySheets, ordered_map, prefetch, resolve_subscription_ids, run_query
 from common.excelio import add_sheet, make_output_path, new_workbook, save
 from common.vnet_exposure import collect_exposure_rows
+from common import vnet_exposure
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
@@ -31,11 +33,7 @@ def run(credential=None, subscription_ids=None) -> str:
     print(f"Output: {output_path}\n")
     print("Querying environment...")
 
-    def q(sheet: str, query: str):
-        rows = run_query(credential, subscription_ids, query)
-        count = add_sheet(wb, sheet, rows, empty_message="No resources found")
-        print(f"  [{sheet}] {count} rows")
-        return rows
+    q = QuerySheets(credential, subscription_ids, wb, "No resources found")
 
     q("Subscriptions", """
 resourcecontainers
@@ -140,8 +138,14 @@ resources
 
     # Which VNets actually host internet-reachable public IPs (used to prioritize DDoS Protection
     # findings). A failure here only skips the sheet; the dashboard falls back to its default.
+    q.flush()
     try:
-        exposure_rows = collect_exposure_rows(lambda query: run_query(credential, subscription_ids, query))
+        exposure_queries = [vnet_exposure.NIC_QUERY, vnet_exposure.APP_GATEWAY_QUERY,
+                            vnet_exposure.EDGE_SERVICES_QUERY, vnet_exposure.LB_FRONTEND_QUERY,
+                            vnet_exposure.LB_NIC_MEMBERS_QUERY, vnet_exposure.LB_VMSS_MEMBERS_QUERY]
+        exposure_pages = prefetch(credential, lambda query: run_query(credential, subscription_ids, query),
+                                  exposure_queries)
+        exposure_rows = collect_exposure_rows(lambda query: exposure_pages[query].result())
         count = add_sheet(wb, "VNetPublicExposure", exposure_rows, empty_message="No resources found")
         print(f"  [VNetPublicExposure] {count} rows")
     except HttpResponseError as exc:
@@ -188,15 +192,16 @@ resources
 | order by name asc""")
 
     print("Checking Key Vault secret/certificate expiration...")
-    kv_rows = []
     now = datetime.now(timezone.utc)
-    for vault in key_vaults:
+    def collect_vault(vault):
+        kv_rows = []
         vault_name = vault.get("name")
         vault_uri = f"https://{vault_name}.vault.azure.net"
         common_fields = {
             "ResourceGroup": vault.get("resourceGroup"),
             "SubscriptionId": vault.get("subscriptionId"),
         }
+        secret_client = None
         try:
             secret_client = SecretClient(vault_url=vault_uri, credential=credential)
             for secret in secret_client.list_properties_of_secrets():
@@ -208,6 +213,10 @@ resources
                 })
         except (HttpResponseError, Exception) as exc:  # missing permission or network issue shouldn't stop the run
             print(f"  ! Could not read secrets for vault {vault_name}: {exc}")
+        finally:
+            if secret_client is not None:
+                secret_client.close()
+        cert_client = None
         try:
             cert_client = CertificateClient(vault_url=vault_uri, credential=credential)
             for cert in cert_client.list_properties_of_certificates():
@@ -219,6 +228,13 @@ resources
                 })
         except (HttpResponseError, Exception) as exc:
             print(f"  ! Could not read certificates for vault {vault_name}: {exc}")
+        finally:
+            if cert_client is not None:
+                cert_client.close()
+        return kv_rows
+
+    kv_rows = [row for rows in ordered_map(collect_vault, key_vaults) for row in rows]
+    q.flush()
 
     count = add_sheet(
         wb, "KeyVaultExpirations", kv_rows,
@@ -314,6 +330,7 @@ advisorresources
 | project id, category, impact, impactedField, impactedValue, description, subscriptionId
 | order by category asc, impact desc""")
 
+    q.close()
     save(wb, output_path)
     print("\nDiscovery complete!")
     print(f"File: {output_path}\n")

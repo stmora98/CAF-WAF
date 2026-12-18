@@ -10,12 +10,14 @@ bootstrap.ensure_dependencies()
 
 from datetime import datetime, timedelta
 
-from common.argquery import run_query
-from common.auth import get_credential, list_enabled_subscriptions, resolve_subscription_ids, subscription_name_map
+from common.auth import get_credential
+from collection_io import (collection_phase, QuerySheets, list_enabled_subscriptions,
+                           resolve_subscription_ids, subscription_name_map, rest_pages, subscription_rows)
 from common.excelio import add_sheet, make_output_path, new_workbook, save
-from common.httpretry import get_bearer_token, request_with_retry
+from common.httpretry import get_bearer_token
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
@@ -25,14 +27,11 @@ def run(credential=None, subscription_ids=None) -> str:
 
     print("\n=== Azure FinOps Extended Export ===")
 
-    def q(sheet: str, query: str):
-        rows = run_query(credential, subscription_ids, query)
+    def enrich(rows):
         for row in rows:
             if "subscriptionId" in row:
                 row["Subscription"] = sub_names.get(row["subscriptionId"], row["subscriptionId"])
-        count = add_sheet(wb, sheet, rows, empty_message="No findings")
-        print(f"  [{sheet}] {count} rows")
-        return rows
+    q = QuerySheets(credential, subscription_ids, wb, "No findings", enrich)
 
     headers = None
     try:
@@ -61,18 +60,19 @@ def run(credential=None, subscription_ids=None) -> str:
             },
         }
         subs = [s for s in list_enabled_subscriptions(credential) if s.subscription_id in subscription_ids]
-        for sub in subs:
+        def collect_cost(sub):
+            rows = []
             url = (f"https://management.azure.com/subscriptions/{sub.subscription_id}"
                    f"/providers/Microsoft.CostManagement/query?api-version=2023-11-01")
             try:
-                resp = request_with_retry("POST", url, headers=headers, json_body=body, timeout=60)
-                payload = resp.json().get("properties", {})
-                columns = [c.get("name") for c in payload.get("columns", [])]
-                for row in payload.get("rows", []):
-                    record = {"Subscription": sub.display_name, "SubscriptionId": sub.subscription_id}
-                    for i, col in enumerate(columns):
-                        record[col] = row[i] if i < len(row) else None
-                    cost_rows.append(record)
+                for page in rest_pages("POST", url, headers, json_body=body):
+                    payload = page.get("properties", {})
+                    columns = [c.get("name") for c in payload.get("columns", [])]
+                    for row in payload.get("rows", []):
+                        record = {"Subscription": sub.display_name, "SubscriptionId": sub.subscription_id}
+                        for i, col in enumerate(columns):
+                            record[col] = row[i] if i < len(row) else None
+                        rows.append(record)
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)
                 if status in (401, 403):
@@ -80,6 +80,8 @@ def run(credential=None, subscription_ids=None) -> str:
                           f"(needs Cost Management Reader).")
                 else:
                     print(f"  ! Actual cost unavailable for subscription {sub.display_name}: {exc}")
+            return rows
+        cost_rows.extend(subscription_rows(subs, collect_cost))
 
     count = add_sheet(
         wb, "ActualCost", cost_rows,
@@ -93,19 +95,25 @@ def run(credential=None, subscription_ids=None) -> str:
     if headers:
         try:
             ba_url = "https://management.azure.com/providers/Microsoft.Billing/billingAccounts?api-version=2020-05-01"
-            ba_resp = request_with_retry("GET", ba_url, headers=headers, timeout=60)
+            billing_accounts = []
+            try:
+                for page in rest_pages("GET", ba_url, headers):
+                    billing_accounts.extend(page.get("value", []))
+            except Exception as exc:
+                print(f"  ! Could not enumerate all billing accounts (needs Billing Reader at tenant scope): {exc}")
             from_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
             to_date = datetime.now().strftime("%Y-%m-%d")
-            for ba in ba_resp.json().get("value", []):
+            def collect_reservations(ba):
+                rows = []
                 filter_expr = f"properties/UsageDate ge '{from_date}' and properties/UsageDate le '{to_date}'"
                 import urllib.parse
                 url = (f"https://management.azure.com{ba.get('id')}/providers/Microsoft.Consumption/"
                        f"reservationDetails?api-version=2023-05-01&$filter={urllib.parse.quote(filter_expr)}")
                 try:
-                    resp = request_with_retry("GET", url, headers=headers, timeout=60)
-                    for item in resp.json().get("value", []):
+                    items = (item for page in rest_pages("GET", url, headers) for item in page.get("value", []))
+                    for item in items:
                         p = item.get("properties", {})
-                        reservation_detail_rows.append({
+                        rows.append({
                             "BillingAccount": ba.get("name"),
                             "ReservationId": p.get("reservationId"),
                             "SkuName": p.get("skuName"),
@@ -122,6 +130,8 @@ def run(credential=None, subscription_ids=None) -> str:
                               f"{ba.get('name')} (needs Enterprise/Billing Reader).")
                     else:
                         print(f"  ! Reservation details unavailable for billing account {ba.get('name')}: {exc}")
+                return rows
+            reservation_detail_rows.extend(subscription_rows(billing_accounts, collect_reservations))
         except Exception as exc:
             print(f"  ! Could not enumerate billing accounts (needs Billing Reader at tenant scope): {exc}")
 
@@ -136,27 +146,28 @@ def run(credential=None, subscription_ids=None) -> str:
     budget_rows = []
     if headers:
         subs = [s for s in list_enabled_subscriptions(credential) if s.subscription_id in subscription_ids]
-        for sub in subs:
+        def collect_budget(sub):
+            rows = []
             url = (f"https://management.azure.com/subscriptions/{sub.subscription_id}"
                    f"/providers/Microsoft.Consumption/budgets?api-version=2023-05-01")
             try:
-                resp = request_with_retry("GET", url, headers=headers, timeout=60)
-                for b in resp.json().get("value", []):
-                    p = b.get("properties", {})
-                    current_spend = p.get("currentSpend", {}) or {}
-                    time_period = p.get("timePeriod", {}) or {}
-                    budget_rows.append({
-                        "Subscription": sub.display_name,
-                        "SubscriptionId": sub.subscription_id,
-                        "BudgetName": b.get("name"),
-                        "Category": p.get("category"),
-                        "Amount": p.get("amount"),
-                        "CurrentSpend": current_spend.get("amount"),
-                        "Currency": current_spend.get("unit"),
-                        "TimeGrain": p.get("timeGrain"),
-                        "StartDate": time_period.get("startDate"),
-                        "EndDate": time_period.get("endDate"),
-                    })
+                for page in rest_pages("GET", url, headers):
+                    for b in page.get("value", []):
+                        p = b.get("properties", {})
+                        current_spend = p.get("currentSpend", {}) or {}
+                        time_period = p.get("timePeriod", {}) or {}
+                        rows.append({
+                            "Subscription": sub.display_name,
+                            "SubscriptionId": sub.subscription_id,
+                            "BudgetName": b.get("name"),
+                            "Category": p.get("category"),
+                            "Amount": p.get("amount"),
+                            "CurrentSpend": current_spend.get("amount"),
+                            "Currency": current_spend.get("unit"),
+                            "TimeGrain": p.get("timeGrain"),
+                            "StartDate": time_period.get("startDate"),
+                            "EndDate": time_period.get("endDate"),
+                        })
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)
                 if status in (401, 403):
@@ -164,6 +175,8 @@ def run(credential=None, subscription_ids=None) -> str:
                           f"(needs Cost Management Reader).")
                 else:
                     print(f"  ! Budgets unavailable for subscription {sub.display_name}: {exc}")
+            return rows
+        budget_rows.extend(subscription_rows(subs, collect_budget))
 
     count = add_sheet(
         wb, "Budgets", budget_rows,
@@ -244,6 +257,7 @@ resources
 | where licenseType == "PAYG"
 | project id, name, resourceGroup, subscriptionId, location, licenseType""")
 
+    q.close()
     save(wb, output_path)
     print("\nFinOps extended export complete!")
     print(f"File: {output_path}\n")

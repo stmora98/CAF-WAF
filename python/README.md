@@ -81,10 +81,10 @@ python phase6_checklists.py
 ## Design notes
 
 - **Auth**: `azure-identity` `InteractiveBrowserCredential` (equivalent to
-  `Connect-AzAccount`). Subscription scope is resolved once by the launcher and shared
-  across phases via the `AZWORKSHOP_SUBSCRIPTION_IDS` env var (or auto-discovered per
-  phase when run standalone), so the assessment always covers every enabled
-  subscription rather than a single selected one.
+  `Connect-AzAccount`). The launcher passes the chosen subscription IDs and one
+  assessment-scoped credential to every phase. Enabled-subscription metadata is
+  enumerated once and reused for friendly names. Standalone scripts still honor
+  `AZWORKSHOP_SUBSCRIPTION_IDS`, or discover all enabled subscriptions.
 - **Resource Graph**: `azure-mgmt-resourcegraph` with the same KQL queries as the
   PowerShell scripts, paginated and retried with exponential backoff on 429/5xx.
 - **Metrics**: classic `azure-mgmt-monitor` `metrics.list` per resource (the direct
@@ -96,3 +96,64 @@ python phase6_checklists.py
 - **Dashboard**: [generate-dashboard.py](../generate-dashboard.py) is reused unchanged
   - it only reads raw Excel cell values, so it doesn't care which implementation
   produced the workbook.
+
+## Collection performance and safety
+
+`collection_io.py` uses only the standard library alongside the existing Azure SDKs:
+
+- Independent inventory, Advisor, governance, FinOps and security Resource Graph
+  queries run concurrently. Sheets and rows are written in the original order, only
+  on the main thread; workbook objects are never shared with workers.
+- Per-resource metrics, diagnostics, Key Vaults, subscription cost/budget/reservation
+  requests, billing accounts, and independent security endpoints use bounded I/O
+  concurrency. Resource Graph and Monitor clients/transports are worker-local.
+  Credential token access is serialized; azure-identity still owns token refresh,
+  permissions, scopes and interactive authentication.
+- Identical queries within a phase are single-flight, keyed by exact query text,
+  subscription scope, page size and retry settings. Each caller receives its own
+  mutable rows. Results/errors do not survive a phase retry. Dependency probes run
+  once per interpreter process, not once per phase import.
+- Resource Graph skip-token pages and REST continuation links remain sequential
+  within each request chain, with existing retry/backoff behavior. ARM reservation,
+  budget, billing account and Cost Management continuation pages are also collected.
+  Rows received before a subscription's later-page failure are retained, with the
+  existing warning. Defender for Endpoint retains its existing configurable record
+  cap and accurately reports `Partial` at a page boundary.
+- Checklist queries remain deduplicated and batched (eight unique checks per call),
+  with bisection down to individual queries on errors. Strict unions avoid silently
+  dropping unsupported branches; failures print the query and error. Invalid batch
+  markers trigger individual queries instead of silently discarding rows.
+
+The default is **4 workers per independent I/O group**. Set
+`AZWORKSHOP_WORKERS=1` for serial troubleshooting, or an integer up to 16 for a
+larger group (checklists retain their additional maximum of 8):
+
+```powershell
+$env:AZWORKSHOP_WORKERS = "4"
+python launch_workshop.py
+```
+
+When `AZWORKSHOP_WORKERS` is unset, Python also honors the shared
+`AZWORKSHOP_COLLECTION_THROTTLE` setting (1–16, default 4), including for metrics.
+The Python-specific setting takes precedence when both are present.
+Both settings accept only integers from 1 through 16: empty, non-numeric and
+out-of-range values raise an explicit configuration error, never a silent fallback
+or clamp. An overridden shared setting is not used or validated.
+
+Two independent groups can overlap (for example Advisor queries and reservation
+requests), so this is not a tenant-wide request-rate limit. Phases themselves stay
+sequential: this preserves `AZWORKSHOP_OUTPUT`, validation/retry behavior, dashboard
+ordering, and interactive authentication without process-global environment races.
+Pricing remains on the workbook thread and reuses the existing SKU/region cache.
+
+Offline regression tests compare all seven collectors at one and four workers,
+including complete workbook cell values, query/scope coverage and API calls:
+
+```powershell
+python -m unittest discover -s tests -p "test_collection_*.py" -v
+```
+
+These tests also cover multi-page results, retry exhaustion, permission failures,
+source error visibility, SQL CPU fallback, single-flight call counts and bounded
+concurrency. The synthetic I/O benchmark prints serial/parallel elapsed times;
+actual tenant speedups depend on latency, workload, permissions and throttling.

@@ -25,10 +25,14 @@ _PROBE_MODULES = [
     "openpyxl",
     "requests",
 ]
+_dependencies_checked = False
 
 
 def ensure_dependencies() -> None:
     """Installs requirements.txt into the current interpreter if any probe module is missing."""
+    global _dependencies_checked
+    if _dependencies_checked:
+        return
     missing = []
     for module_name in _PROBE_MODULES:
         try:
@@ -37,6 +41,7 @@ def ensure_dependencies() -> None:
             missing.append(module_name)
 
     if not missing:
+        _dependencies_checked = True
         return
 
     print(f"Installing missing Python dependencies ({', '.join(missing)})...")
@@ -44,3 +49,4 @@ def ensure_dependencies() -> None:
         sys.executable, "-m", "pip", "install", "--quiet", "-r", str(_REQUIREMENTS_FILE),
     ])
     importlib.invalidate_caches()
+    _dependencies_checked = True

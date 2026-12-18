@@ -5,16 +5,17 @@
 
 $_outDir = if ($env:AZWORKSHOP_OUTPUT) { $env:AZWORKSHOP_OUTPUT } else { $HOME }
 $outputFile = Join-Path $_outDir "AzureAdvisor_$(Get-Date -Format 'yyyyMMdd_HHmmss').xlsx"
+$availableSubscriptions = @(Get-AzSubscription -ErrorAction Stop)
 $subscriptionIds = @($env:AZWORKSHOP_SUBSCRIPTION_IDS -split ',' | Where-Object { $_ })
 if ($subscriptionIds.Count -eq 0) {
-    $subscriptionIds = @(Get-AzSubscription -ErrorAction Stop | Where-Object { $_.State -eq 'Enabled' } | Select-Object -ExpandProperty Id)
+    $subscriptionIds = @($availableSubscriptions | Where-Object { $_.State -eq 'Enabled' } | Select-Object -ExpandProperty Id)
 }
 if ($subscriptionIds.Count -eq 0) { throw "No enabled subscriptions are accessible in the current tenant." }
 
 # subscriptionId alone (a GUID) isn't useful in a dashboard filter dropdown - resolve it to
 # the friendly display name wherever a row carries one.
 $subNameMap = @{}
-foreach ($s in (Get-AzSubscription -ErrorAction SilentlyContinue)) { $subNameMap[$s.Id] = $s.Name }
+foreach ($s in $availableSubscriptions) { $subNameMap[$s.Id] = $s.Name }
 function Resolve-SubName {
     param([string]$Id)
     if ($Id -and $subNameMap.ContainsKey($Id)) { return $subNameMap[$Id] }
@@ -48,6 +49,10 @@ function Invoke-SearchAzGraphWithRetry {
 # ─── Azure Management REST retry (handles 429/5xx across up to 250 per-subscription calls) ──
 function Invoke-RestMethodWithRetry {
     param([string]$Uri, [string]$Method = 'GET', [hashtable]$Headers, [string]$Body, [int]$TimeoutSec = 60, [int]$MaxAttempts = 5)
+    if ($restBatch -and $restBatch.ContainsKey($Uri)) {
+        if ($restBatch[$Uri].Error) { throw $restBatch[$Uri].Error }
+        return $restBatch[$Uri].Response
+    }
     $attempt = 0
     do {
         try {
@@ -69,14 +74,19 @@ function Invoke-RestMethodWithRetry {
 
 function Run-Query {
     param([string]$Query, [string]$Sheet)
-    $all = @(); $skip = $null
+    $all = [System.Collections.Generic.List[object]]::new(); $skip = $null
+    if ($graphBatch -and $graphBatch.ContainsKey($Query)) {
+        foreach ($row in @(Get-WorkshopCachedRows $graphBatch $Query)) { $all.Add($row) }
+    } else {
     do {
         $p = @{ Query = $Query; Subscription = $subscriptionIds; First = 1000 }
         if ($skip) { $p['SkipToken'] = $skip }
         $r = Invoke-SearchAzGraphWithRetry -Parameters $p
-        $all += $r.Data
+        foreach ($row in $r.Data) { $all.Add($row) }
         $skip = $r.SkipToken
     } while ($skip)
+    }
+    $all = $all.ToArray()
     foreach ($row in $all) {
         if ($row.PSObject.Properties.Match('subscriptionId').Count -gt 0) {
             $row | Add-Member -NotePropertyName Subscription -NotePropertyValue (Resolve-SubName $row.subscriptionId) -Force
@@ -88,6 +98,13 @@ function Run-Query {
 }
 
 Write-Host "`n=== Azure Advisor Export ===" -ForegroundColor Cyan
+$graphBatch = @{}
+$restBatch = @{}
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+    . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+    $queries = @(Get-WorkshopLiteralQueries -Path $PSCommandPath -CommandNames @('Run-Query'))
+    $graphBatch = Invoke-WorkshopGraphBatch -Queries $queries -SubscriptionIds $subscriptionIds
+}
 
 # All recommendations (overview)
 Run-Query -Sheet "AllRecommendations" -Query '
@@ -208,7 +225,14 @@ try {
     } else { [string]$tokenResponse.Token }
     $headers = @{ Authorization = "Bearer $accessToken" }
 
-    $subs = @(Get-AzSubscription -ErrorAction Stop | Where-Object { $_.Id -in $subscriptionIds })
+    $subs = @($availableSubscriptions | Where-Object { $_.Id -in $subscriptionIds })
+    if (Get-Command Invoke-WorkshopCollectionBatch -ErrorAction SilentlyContinue) {
+        $requests = @($subs | ForEach-Object {
+            $uri = "https://management.azure.com/subscriptions/$($_.Id)/providers/Microsoft.Consumption/reservationRecommendations?api-version=2021-10-01"
+            [PSCustomObject]@{ Kind = 'Rest'; Key = $uri; Uri = $uri; Method = 'GET'; Headers = $headers }
+        })
+        $restBatch = Invoke-WorkshopCollectionBatch -Requests $requests -MaxAttempts 5 -MaxDelay 30
+    }
     foreach ($sub in $subs) {
         $uri = "https://management.azure.com/subscriptions/$($sub.Id)/providers/Microsoft.Consumption/reservationRecommendations?api-version=2021-10-01"
         try {

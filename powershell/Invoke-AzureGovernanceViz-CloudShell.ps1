@@ -76,15 +76,16 @@ function Invoke-SearchAzGraphWithRetry {
 
 function Invoke-ARGQuery {
     param([string]$Query)
-    $all = @(); $skip = $null
+    if ($graphBatch -and $graphBatch.ContainsKey($Query)) { return Get-WorkshopCachedRows $graphBatch $Query }
+    $all = [System.Collections.Generic.List[object]]::new(); $skip = $null
     do {
         $p = @{ Query = $Query; Subscription = $subscriptionIds; First = 1000 }
         if ($skip) { $p['SkipToken'] = $skip }
         $r = Invoke-SearchAzGraphWithRetry -Parameters $p
-        $all += $r.Data
+        foreach ($row in $r.Data) { $all.Add($row) }
         $skip = $r.SkipToken
     } while ($skip)
-    return $all
+    return $all.ToArray()
 }
 
 function Export-Sheet {
@@ -146,6 +147,12 @@ function Resolve-MgLevels {
 # ═══════════════════════════════════════════════════════════════════════════════
 
 Write-Host "📊 Collecting data..." -ForegroundColor Green
+$graphBatch = @{}
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'Workshop.Collection.ps1'))) {
+    . (Join-Path $PSScriptRoot 'Workshop.Collection.ps1')
+    $queries = @(Get-WorkshopLiteralQueries -Path $PSCommandPath -CommandNames @('Invoke-ARGQuery'))
+    $graphBatch = Invoke-WorkshopGraphBatch -Queries $queries -SubscriptionIds $subscriptionIds
+}
 
 # ─── Management Group Hierarchy ──────────────────────────────────────────────
 Write-Host "  [1/12] Management Group Hierarchy..." -ForegroundColor Gray
@@ -189,14 +196,14 @@ function Get-MGHierarchy {
             Get-MGHierarchy -GroupName $child.Name -Level ($Level + 1) -ParentPath $currentPath
         }
     } catch {
-        Write-Host "    ⚠️ Cannot expand MG: $GroupName ($($_.Exception.Message))" -ForegroundColor DarkYellow
+        Write-Warning "Cannot expand management group $GroupName : $($_.Exception.Message)"
     }
 }
 
 try {
     Get-MGHierarchy -GroupName $tenantId
 } catch {
-    Write-Host "    Root MG traversal threw an exception - falling back to ARG for MG data..." -ForegroundColor DarkYellow
+    Write-Warning "Root MG traversal failed: $($_.Exception.Message). Falling back to ARG for MG data."
 }
 if (-not $mgData -or $mgData.Count -eq 0) {
     # Get-MGHierarchy swallows its own per-node errors (see its internal catch above), so a

@@ -13,12 +13,11 @@ import bootstrap
 bootstrap.ensure_dependencies()
 
 import json
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import List, Optional
 
-from common.argquery import run_query
-from common.auth import get_credential, resolve_subscription_ids
+from common.auth import get_credential
+from collection_io import collection_phase, ordered_map, resolve_subscription_ids, run_query, worker_limit
 from common.excelio import add_sheet, make_output_path, new_workbook, save
 
 # Checklist "waf" values (Reliability/Security/Cost/Operations/Performance) don't match
@@ -58,15 +57,17 @@ def _execute_batch(credential, subscription_ids, queries: List[str]):
     if len(queries) == 1:
         try:
             return [run_query(credential, subscription_ids, queries[0])], 0
-        except Exception:
+        except Exception as exc:
+            print(f"  ! Checklist query failed/unsupported: {exc}\n{queries[0]}")
             return [[]], 1
 
-    combined = "union isfuzzy=true " + ", ".join(
+    combined = "union isfuzzy=false " + ", ".join(
         f"({q.strip()} | extend __batchIdx = {i})" for i, q in enumerate(queries)
     )
     try:
         rows = run_query(credential, subscription_ids, combined)
-    except Exception:
+    except Exception as exc:
+        print(f"  ! Checklist batch failed; retrying smaller batches: {exc}")
         mid = len(queries) // 2
         left_rows, left_failed = _execute_batch(credential, subscription_ids, queries[:mid])
         right_rows, right_failed = _execute_batch(credential, subscription_ids, queries[mid:])
@@ -77,12 +78,16 @@ def _execute_batch(credential, subscription_ids, queries: List[str]):
         try:
             idx = int(row.get("__batchIdx"))
         except (TypeError, ValueError):
-            continue
-        if 0 <= idx < len(queries):
-            per_query_rows[idx].append(row)
+            idx = -1
+        if not 0 <= idx < len(queries):
+            print("  ! Checklist batch returned an invalid marker; rerunning individual queries.")
+            results = [_execute_batch(credential, subscription_ids, [query]) for query in queries]
+            return [result[0][0] for result in results], sum(result[1] for result in results)
+        per_query_rows[idx].append(row)
     return per_query_rows, 0
 
 
+@collection_phase
 def run(credential=None, subscription_ids=None, services: Optional[List[str]] = None) -> str:
     credential = credential or get_credential()
     subscription_ids = subscription_ids or resolve_subscription_ids(credential)
@@ -140,30 +145,27 @@ def run(credential=None, subscription_ids=None, services: Optional[List[str]] = 
         rows_per_query, failed = _execute_batch(credential, subscription_ids, batch_queries)
         return list(zip(batch_queries, rows_per_query)), failed
 
-    with ThreadPoolExecutor(max_workers=THREAD_LIMIT) as pool:
-        futures = [pool.submit(execute, batch) for batch in batches]
-        for future in as_completed(futures):
-            results, failed = future.result()
-            queries_failed += failed
-            for query, rows in results:
-                queries_run += 1
-                non_compliant_rows = [r for r in rows if "compliant" in r and _is_non_compliant(r.get("compliant"))]
-                if not non_compliant_rows:
-                    continue
-                for service_name, item in by_query[query]:
-                    pillar = _to_pillar(item.get("waf"))
-                    for row in non_compliant_rows:
-                        findings.append({
-                            "Service": service_name,
-                            "WafPillar": pillar,
-                            "Category": item.get("category"),
-                            "Subcategory": item.get("subcategory"),
-                            "Severity": item.get("severity"),
-                            "Text": item.get("text"),
-                            "Link": item.get("link"),
-                            "Guid": item.get("guid"),
-                            "ResourceId": row.get("id", ""),
-                        })
+    for results, failed in ordered_map(execute, batches, workers=min(THREAD_LIMIT, worker_limit())):
+        queries_failed += failed
+        for query, rows in results:
+            queries_run += 1
+            non_compliant_rows = [r for r in rows if "compliant" in r and _is_non_compliant(r.get("compliant"))]
+            if not non_compliant_rows:
+                continue
+            for service_name, item in by_query[query]:
+                pillar = _to_pillar(item.get("waf"))
+                for row in non_compliant_rows:
+                    findings.append({
+                        "Service": service_name,
+                        "WafPillar": pillar,
+                        "Category": item.get("category"),
+                        "Subcategory": item.get("subcategory"),
+                        "Severity": item.get("severity"),
+                        "Text": item.get("text"),
+                        "Link": item.get("link"),
+                        "Guid": item.get("guid"),
+                        "ResourceId": row.get("id", ""),
+                    })
 
     print(f"\n  Ran {queries_run} checklist queries ({queries_failed} failed/unsupported).")
     print(f"  {len(findings)} non-compliant findings.")
