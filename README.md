@@ -66,6 +66,10 @@ Compatibility checks include Python 3.9 grammar, pre-3.12 f-string restrictions,
 
 ## How to run it
 
+### Offline demo
+
+Open [`demo/WAF_Dashboard.html`](demo/WAF_Dashboard.html) directly in a browser. This self-contained demo fills all seven dashboard views with three artificial subscriptions, synthetic resource inventory, costs, budgets, savings, metrics, backup coverage, governance, security, identity, action items and historical progress. The page is explicitly marked **DEMO** and includes its chart library and images. No Python, Azure sign-in or assessment exports are needed. Resource links refer only to fictitious IDs.
+
 ### Option A — Windows, local (recommended)
 
 1. Confirm the toolkit lives under `C:\` (see [Where to install it](#1-where-to-install-it) above) and [PowerShell 7](https://aka.ms/powershell) is installed.
