@@ -62,6 +62,8 @@ function Invoke-AzRestMethod {
 function Get-AzAccessToken {
     $claims = '{"wids":["5d6b6bb7-de71-4623-b4af-96380a352509","88d8e3e3-8f55-4a1e-953a-9b9898b8876b"]}'
     if ($script:mode -eq 'NoRole') { $claims = '{"wids":[]}' }
+    if ($script:mode -eq 'NoClaims') { $claims = '{}' }
+    if ($script:mode -eq 'TokenFailed') { throw 'Token acquisition failed' }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($claims)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
     [pscustomobject]@{ Token = (ConvertTo-SecureString "header.$encoded.signature" -AsPlainText -Force) }
 }
@@ -86,7 +88,12 @@ $subscriptions = @([pscustomobject]@{ Name = 'Fixture'; Id = 'test-subscription'
 $access = @(Get-WorkshopAccessChecks -Subscriptions $subscriptions -TenantId 'test-tenant')
 Assert-True (Test-WorkshopChecks $access) 'Reader access and empty Graph collections must pass.'
 Assert-True ($script:graphRequests.Count -eq 4) 'Each enabled Graph source needs an independent read-only probe.'
-Assert-True (@($access | Where-Object { $_.Name -like 'Entra *role' -and $_.Status -eq 'OK' }).Count -eq 2) 'Secure token role claims must be recognized.'
+$roleRows = @($access | Where-Object Name -like 'Entra role:*')
+Assert-True ($roleRows.Count -eq 8) 'Every supported Entra role must have its own named row.'
+Assert-True (@($roleRows | Where-Object { $_.Status -eq 'OK' }).Count -eq 2) 'Secure token role claims must be recognized individually.'
+Assert-True (@($roleRows | Where-Object { $_.Name -eq 'Entra role: Security Reader' -and $_.Details -like 'YES*' }).Count -eq 1) 'Security Reader must show YES when active.'
+Assert-True (@($roleRows | Where-Object { $_.Name -eq 'Entra role: Directory Readers' -and $_.Details -like 'YES*' }).Count -eq 1) 'Directory Readers must show YES when active.'
+Assert-True (@($roleRows | Where-Object { $_.Name -eq 'Entra role: Global Reader' -and $_.Details -like 'NO*' -and $_.Status -eq 'Warning' }).Count -eq 1) 'Shared alternative Global Reader must appear once and show NO when not confirmed.'
 Assert-True (@($access | Where-Object { $_.Name -like 'Cost Management*' -and $_.Status -eq 'OK' }).Count -eq 1) 'Reader wildcard includes CostManagement/query/read.'
 $script:mode = 'Denied'
 $access = @(Get-WorkshopAccessChecks -Subscriptions $subscriptions -TenantId 'test-tenant' -SkipGraphSecurity)
@@ -111,7 +118,13 @@ Assert-True (@($access | Where-Object { $_.Name -like 'Graph *' -and $_.Status -
 $script:mode = 'NoRole'
 $access = @(Get-WorkshopAccessChecks -Subscriptions $subscriptions -TenantId 'test-tenant')
 Assert-True (Test-WorkshopChecks $access) 'Missing role claims must not override successful API access.'
-Assert-True (@($access | Where-Object { $_.Name -like 'Entra *role' -and $_.Status -eq 'Warning' }).Count -eq 2) 'Unconfirmed Entra roles must be visible.'
+Assert-True (@($access | Where-Object { $_.Name -like 'Entra role:*' -and $_.Status -eq 'Warning' -and $_.Details -like 'NO*' }).Count -eq 8) 'Empty active-role claims must show each unconfirmed role without blocking.'
+foreach ($mode in @('NoClaims', 'TokenFailed')) {
+    $script:mode = $mode
+    $access = @(Get-WorkshopAccessChecks -Subscriptions $subscriptions -TenantId 'test-tenant')
+    Assert-True (@($access | Where-Object { $_.Name -like 'Entra role:*' -and $_.Status -eq 'Unknown' -and $_.Details -like 'UNKNOWN*' }).Count -eq 8) 'Missing claims or token failures must show UNKNOWN for every named role, never NO.'
+    Assert-True (Test-WorkshopChecks $access) 'Unverifiable optional roles must not block required Azure checks.'
+}
 $script:mode = 'WrongTenant'
 $script:graphRequests = @()
 $access = @(Get-WorkshopAccessChecks -Subscriptions $subscriptions -TenantId 'test-tenant')

@@ -122,7 +122,17 @@ function Get-WorkshopAccessChecks {
             'Verify the README permission table and review per-source collection results.'
         return
     }
-    # Read role claims locally; do not request directory-wide role-management permissions.
+    $roleChecks = @(
+        @{ Name = 'Security Reader'; Id = '5d6b6bb7-de71-4623-b4af-96380a352509'; Feature = 'Security incidents and alerts' }
+        @{ Name = 'Global Reader'; Id = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451'; Feature = 'Security incidents/alerts, app credentials and guest users' }
+        @{ Name = 'Security Operator'; Id = '5f2222b1-57c3-48ba-8ad5-d4759f1fde6f'; Feature = 'Security incidents and alerts' }
+        @{ Name = 'Security Administrator'; Id = '194ae4cb-b126-40b2-bd5b-6091b380977d'; Feature = 'Security incidents and alerts' }
+        @{ Name = 'Directory Readers'; Id = '88d8e3e3-8f55-4a1e-953a-9b9898b8876b'; Feature = 'App credentials and guest users' }
+        @{ Name = 'Cloud Application Administrator'; Id = '158c047a-c907-4556-b7ef-446551a6b5f7'; Feature = 'App credentials and guest users' }
+        @{ Name = 'Application Administrator'; Id = '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'; Feature = 'App credentials and guest users' }
+        @{ Name = 'Global Administrator'; Id = '62e90394-69f5-4237-9190-012177145e10'; Feature = 'Security and identity (existing assignment only; do not grant for this toolkit)' }
+    )
+    # Token claims confirm active roles only, not inactive/PIM-eligible assignments.
     try {
         $token = (Get-AzAccessToken -TenantId $TenantId -ErrorAction Stop).Token
         $plainToken = if ($token -is [System.Security.SecureString]) {
@@ -131,21 +141,27 @@ function Get-WorkshopAccessChecks {
         $payload = $plainToken.Split('.')[1].Replace('-', '+').Replace('_', '/')
         $payload = $payload.PadRight($payload.Length + (4 - $payload.Length % 4) % 4, '=')
         $claims = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json -ErrorAction Stop
-        $roles = @($claims.wids)
-        $roleChecks = @(
-            @{ Name = 'Entra directory role'; Ids = @('f2ef992c-3afb-46b9-b7cf-a126ee74c451', '88d8e3e3-8f55-4a1e-953a-9b9898b8876b', '158c047a-c907-4556-b7ef-446551a6b5f7', '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3', '62e90394-69f5-4237-9190-012177145e10'); Fix = 'Activate Global Reader, Directory Readers, Cloud Application Administrator, or Application Administrator for app credentials and guest users.' }
-        )
-        if (-not $SkipGraphSecurity) {
-            $roleChecks += @{ Name = 'Entra security role'; Ids = @('5d6b6bb7-de71-4623-b4af-96380a352509', 'f2ef992c-3afb-46b9-b7cf-a126ee74c451', '5f2222b1-57c3-48ba-8ad5-d4759f1fde6f', '194ae4cb-b126-40b2-bd5b-6091b380977d', '62e90394-69f5-4237-9190-012177145e10'); Fix = 'Activate Security Reader, Global Reader, Security Operator, or Security Administrator (PIM if applicable).' }
+        if (-not $claims.PSObject.Properties['wids']) {
+            throw 'Sign-in token has no active directory-role claims (wids). Individual role membership cannot be verified.'
         }
+        $roles = @($claims.wids)
         foreach ($check in $roleChecks) {
-            $confirmed = @($roles | Where-Object { $_ -in $check.Ids }).Count -gt 0
-            New-WorkshopCheck $check.Name $(if ($confirmed) { 'OK' } else { 'Warning' }) $false `
-                $(if ($confirmed) { 'Supported active tenant role found in sign-in token.' } else { 'No supported role confirmed in token. Role claims are not exhaustive; activate PIM roles and sign in again if needed.' }) $check.Fix
+            $confirmed = $check.Id -in $roles
+            $membership = if ($confirmed) {
+                'YES - active role confirmed in the current sign-in token.'
+            } else {
+                'NO - not found in the current active-role claims; assigned or PIM-eligible membership is not ruled out.'
+            }
+            New-WorkshopCheck "Entra role: $($check.Name)" $(if ($confirmed) { 'OK' } else { 'Warning' }) $false `
+                "$membership Feature: $($check.Feature). Role ID: $($check.Id)." `
+                'These roles are alternatives, not all required. If the relevant Graph probe fails, verify one least-privilege supported role in Entra/PIM, activate it if eligible, then sign in again.'
         }
     } catch {
-        New-WorkshopCheck 'Entra active roles' 'Unknown' $false $_.Exception.Message `
-            'Verify active roles in Entra/PIM and sign in again. Unable to inspect role claims; this does not prove a role is missing.'
+        foreach ($check in $roleChecks) {
+            New-WorkshopCheck "Entra role: $($check.Name)" 'Unknown' $false `
+                "UNKNOWN - $($_.Exception.Message) Feature: $($check.Feature). Role ID: $($check.Id)." `
+                'Verify this role in Entra/PIM and sign in again. Unable to inspect active-role claims; this does not prove the role is missing.'
+        }
     } finally {
         $plainToken = $null
         $token = $null

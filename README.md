@@ -160,6 +160,8 @@ These checks verify parallel/sequential result equivalence, full pagination, dup
 
 The preflight test is offline and verifies runtime/dependency statuses, effective permission checks, Graph/Entra gaps, startup blocking, and preservation of previous output. Add `-Gui` on Windows to exercise the actual prerequisite window and its Recheck/Continue controls.
 
+The permissions screen lists each Entra role individually: **Security Reader**, **Global Reader**, **Security Operator**, **Security Administrator**, **Directory Readers**, **Cloud Application Administrator**, **Application Administrator**, and **Global Administrator**. Each row shows its role ID, feature and **YES** (active role confirmed), **NO** (not present in the current active-role claims), or **UNKNOWN** (token/claims unavailable). NO does not exclude an assigned but inactive/PIM-eligible role; activate it and sign in again if necessary. These are alternative roles, not a requirement to hold every role. Do not grant Global Administrator for the toolkit; the screen only recognizes an existing assignment. Graph read-only probes remain the effective-access check.
+
 ## Architecture
 
 ```
